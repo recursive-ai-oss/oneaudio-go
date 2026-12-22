@@ -11,6 +11,8 @@
 // In a chained file, links play one after another while they have the channel
 // count of the first. At the first that differs, reading ends with an error
 // wrapping errors.ErrUnsupported.
+// A later link that is damaged where it starts ends playback there: the damage
+// is skipped over, or returned by a strict stream.
 package opus
 
 import "recursiveai.org/go/oneaudio/internal/core"
