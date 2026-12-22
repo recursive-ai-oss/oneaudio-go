@@ -1,0 +1,27 @@
+# Allowlist: a new top-level path stays out of the repository until it is listed here.
+/*
+!/.gitignore
+!/.gitattributes
+!/README.md
+!/CHANGELOG.md
+!/LICENSE-MIT
+!/LICENSE-APACHE
+!/THIRD-PARTY-NOTICES.md
+!/go.mod
+!/*.go
+!/internal
+!/mp3
+!/aac
+!/flac
+!/opus
+!/vorbis
+!/ogg
+!/testdata
+!/bench
+!/tools
+!/docs
+
+*.test
+*.out
+*.prof
+.cache/
