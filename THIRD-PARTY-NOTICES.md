@@ -2,9 +2,10 @@
 
 ## RFC 6716 reference code
 
-The constant tables in opus/silktables.go and opus/celttables.go are taken from
-the reference code attached to RFC 6716, which the RFC makes part of the Opus
-specification. Its licence:
+The constant tables in opus/silktables.go and opus/celttables.go, and smaller
+constants in opus/bands.go, opus/celt.go, opus/silk.go and opus/silkdec.go, are
+taken from the reference code attached to RFC 6716, which the RFC makes part of
+the Opus specification. Its licence:
 
 ```
 Copyright 1994-2011 IETF Trust, Xiph.Org, Skype Limited, Octasic,
