@@ -1,0 +1,160 @@
+package flac
+
+import (
+	"errors"
+	"io"
+
+	"recursiveai.org/go/oneaudio/internal/core"
+)
+
+// Decoder decodes single FLAC frames. It satisfies oneaudio.Decoder, and gives
+// integer samples with DecodeInt. It is for one goroutine at a time.
+type Decoder struct {
+	frameDecoder
+	info   StreamInfo
+	format core.Format
+	scale  float32
+	limits core.Limits
+
+	// The frame a Reader or Stream has already decoded into out while
+	// measuring it, so that it is not decoded twice.
+	ready      []byte
+	readyCount int
+}
+
+// NewDecoder returns a decoder for the frames of the stream that config
+// describes: "fLaC" followed by the metadata blocks, STREAMINFO first. Only
+// STREAMINFO and a channel mask tag are used.
+func NewDecoder(config []byte, opts ...Option) (*Decoder, error) {
+	return newDecoder(config, core.Resolve(opts))
+}
+
+func newDecoder(config []byte, o core.Options) (*Decoder, error) {
+	if len(config) > o.Limits.MaxHeaderBytes {
+		return nil, core.Errorf(core.ErrLimit, core.FLAC, -1, "configuration of %d bytes", len(config))
+	}
+	if len(config) < 8+streamInfoSize || string(config[:4]) != "fLaC" ||
+		config[4]&0x7f != blockStreamInfo || blockLength(config[4:]) != streamInfoSize {
+		return nil, core.Errorf(core.ErrFormat, core.FLAC, -1, "configuration does not start with STREAMINFO")
+	}
+	info, err := parseStreamInfo(config[8:], o.Strict, -1)
+	if err != nil {
+		return nil, err
+	}
+	var mask uint32
+	var found bool
+	for b := config[8+streamInfoSize:]; len(b) >= 4 && !found; {
+		n := blockLength(b)
+		if n > len(b)-4 {
+			return nil, core.Errorf(core.ErrFormat, core.FLAC, -1, "metadata block is cut short")
+		}
+		if b[0]&0x7f == blockVorbisComment {
+			mask, found, _ = channelMask(b[4 : 4+n])
+		}
+		b = b[4+n:]
+	}
+	return makeDecoder(info, layout(info.Channels, mask, found), o.Limits)
+}
+
+func blockLength(b []byte) int { return int(b[1])<<16 | int(b[2])<<8 | int(b[3]) }
+
+func makeDecoder(info StreamInfo, l core.ChannelLayout, limits core.Limits) (*Decoder, error) {
+	if n := bufferBytes(info.Channels, info.MaxBlockSize); n > limits.MaxDecoderBytes {
+		return nil, core.Errorf(core.ErrLimit, core.FLAC, -1, "decoder needs %d bytes", n)
+	}
+	d := &Decoder{info: info, format: info.format(l), limits: limits,
+		scale: 1 / float32(uint64(1)<<(info.BitsPerSample-1))}
+	d.init(info.Channels, info.BitsPerSample, info.MaxBlockSize)
+	return d, nil
+}
+
+// StreamInfo returns the stream's STREAMINFO block.
+func (d *Decoder) StreamInfo() StreamInfo { return d.info }
+
+// Format is the output format. It is final from the start.
+func (d *Decoder) Format() core.Format { return d.format }
+
+// MaxFrames is the stream's largest block size, the most frames one packet can
+// give.
+func (d *Decoder) MaxFrames() int { return d.maxBlock }
+
+// Preroll is zero: every FLAC frame decodes on its own.
+func (d *Decoder) Preroll() core.Preroll { return core.Preroll{} }
+
+// Reset is called after a seek. A Decoder keeps nothing between packets.
+func (d *Decoder) Reset() {}
+
+// Decode decodes one FLAC frame into dst as interleaved float32 and returns the
+// number of frames (samples per channel). Samples deeper than 24 bits are
+// rounded; DecodeInt keeps them exact. It does not allocate on success.
+//
+// A dst too small for the frame gives io.ErrShortBuffer. A damaged frame, or
+// bytes after the frame, give an error wrapping ErrFormat, and a frame whose
+// sample rate, channel count or bit depth differ from the stream's one wrapping
+// errors.ErrUnsupported. The contents of dst are then unspecified.
+func (d *Decoder) Decode(packet []byte, dst []float32) (int, error) {
+	n, err := d.packet(packet, len(dst))
+	if err != nil {
+		return 0, err
+	}
+	toFloat(dst, d.out[:n*d.channels], d.scale)
+	return n, nil
+}
+
+// DecodeInt is Decode with integer samples, sign extended from the stream's bit
+// depth.
+func (d *Decoder) DecodeInt(packet []byte, dst []int32) (int, error) {
+	n, err := d.packet(packet, len(dst))
+	if err != nil {
+		return 0, err
+	}
+	copy(dst, d.out[:n*d.channels])
+	return n, nil
+}
+
+func toFloat(dst []float32, src []int32, scale float32) {
+	dst = dst[:len(src)]
+	for i, v := range src {
+		dst[i] = float32(v) * scale
+	}
+}
+
+// packet leaves the samples of the frame b in out, if room holds them.
+func (d *Decoder) packet(b []byte, room int) (int, error) {
+	if len(b) > 0 && len(b) == len(d.ready) && &b[0] == &d.ready[0] {
+		if room < d.readyCount*d.channels {
+			return 0, io.ErrShortBuffer
+		}
+		d.ready = nil
+		return d.readyCount, nil
+	}
+	if len(b) > d.limits.MaxPacketBytes {
+		return 0, core.Errorf(core.ErrLimit, core.FLAC, -1, "packet of %d bytes", len(b))
+	}
+	var h header
+	if parseHeader(b, &h) != ok {
+		return 0, core.Errorf(core.ErrFormat, core.FLAC, -1, "bad frame header")
+	}
+	if !d.matches(&h) {
+		return 0, core.Errorf(errors.ErrUnsupported, core.FLAC, -1, "the format changes inside the stream")
+	}
+	if h.blockSize > d.maxBlock {
+		return 0, core.Errorf(core.ErrFormat, core.FLAC, -1,
+			"block of %d samples, more than the stream's %d", h.blockSize, d.maxBlock)
+	}
+	if room < h.blockSize*d.channels {
+		return 0, io.ErrShortBuffer
+	}
+	d.ready = nil
+	if n, st := d.decode(b, &h); st != ok || n != len(b) {
+		return 0, core.Errorf(core.ErrFormat, core.FLAC, -1, "damaged frame")
+	}
+	return h.blockSize, nil
+}
+
+// matches reports whether a frame has the stream's format.
+func (d *Decoder) matches(h *header) bool {
+	return h.channels == d.channels &&
+		(h.bps == 0 || h.bps == d.bps) &&
+		(h.sampleRate == 0 || h.sampleRate == d.info.SampleRate)
+}
