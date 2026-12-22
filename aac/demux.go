@@ -14,11 +14,12 @@ import (
 )
 
 const (
-	bufferSize = 64 << 10
-	maxFrame   = 1<<13 - 1
-	lookahead  = maxFrame + HeaderSize
-	sniffRange = 4096 // how much may precede the first frame
-	indexStep  = 32   // blocks between the entries of the seek index
+	bufferSize  = 64 << 10
+	maxFrame    = 1<<13 - 1
+	lookahead   = maxFrame + HeaderSize
+	sniffRange  = 4096 // how much may precede the first frame
+	indexStep   = 32   // blocks between the entries of the seek index
+	probeBlocks = 32   // blocks tried to learn the output format
 )
 
 type indexEntry struct{ offset, block int64 }
@@ -28,9 +29,10 @@ type demuxer struct {
 	dec    *Decoder
 	limits core.Limits
 
-	ref   Header
-	first int64 // offset of the first frame
-	size  int64 // end of the input
+	ref     Header
+	samples int64 // frames a block gives
+	first   int64 // offset of the first frame
+	size    int64 // end of the input
 
 	// buf holds the input from offset bufOff; cur is the read position in it.
 	buf    []byte
@@ -100,7 +102,7 @@ func open(r io.ReadSeeker, start int64, o core.Options) (core.Demuxer, core.Deco
 		return nil, nil, err
 	}
 	m := &demuxer{r: r, limits: o.Limits, size: size, bufOff: start,
-		buf: make([]byte, 0, bufferSize), total: -1}
+		buf: make([]byte, 0, bufferSize), total: -1, samples: frameSize}
 
 	// The first frame is one that another frame, or the end, follows.
 	if err := m.fill(sniffRange + 2*lookahead); err != nil {
@@ -134,7 +136,40 @@ func open(r io.ReadSeeker, start int64, o core.Options) (core.Demuxer, core.Deco
 	if blocks > 0 {
 		m.estimate = int64(float64(size-m.first) / float64(q-int64(at)) * float64(blocks))
 	}
+	if err := m.probe(); err != nil {
+		return nil, nil, err
+	}
 	return m, m.dec, nil
+}
+
+// probe decodes the first blocks until one settles the output format, which
+// ADTS never declares, and goes back to the start.
+func (m *demuxer) probe() error {
+	if err := m.lookAhead(); err != nil {
+		return err
+	}
+	buf := make([]float32, 2*m.dec.MaxFrames())
+	var p core.Packet
+	for range probeBlocks {
+		err := m.Next(&p)
+		if err == nil {
+			_, err = m.dec.Decode(p.Data, buf)
+		}
+		if m.dec.settled || err == io.EOF {
+			break
+		}
+		if err != nil && !errors.Is(err, ErrFormat) {
+			return err
+		}
+	}
+	// Nothing readable: the format stays as the header has it.
+	m.dec.settled = true
+	if m.dec.format.SampleRate != m.dec.config.SampleRate {
+		m.samples = 2 * frameSize
+	}
+	m.dec.Reset()
+	m.block, m.total = 0, -1
+	return m.reposition(m.first)
 }
 
 // find returns the position in b, below limit, of a frame that is followed by
@@ -331,7 +366,7 @@ func (m *demuxer) Next(p *core.Packet) error {
 		n, err := m.dec.parse(data)
 		if err != nil {
 			// The rest of the frame is lost, and shows as a gap.
-			p.Data, p.Pos, p.Skip, p.Frames = data, m.block*frameSize, 0, frameSize
+			p.Data, p.Pos, p.Skip, p.Frames = data, m.block*m.samples, 0, int(m.samples)
 			m.block += int64(m.pending) + 1
 			m.pending = 0
 			return nil
@@ -342,14 +377,14 @@ func (m *demuxer) Next(p *core.Packet) error {
 		}
 		m.payload = m.payload[min(n, len(m.payload)):]
 	}
-	p.Data, p.Pos, p.Skip, p.Frames = data, m.block*frameSize, 0, frameSize
+	p.Data, p.Pos, p.Skip, p.Frames = data, m.block*m.samples, 0, int(m.samples)
 	m.block++
 	return nil
 }
 
 // SeekTo positions the demuxer on the block that holds pos.
 func (m *demuxer) SeekTo(pos int64) error {
-	target := max(pos, 0) / frameSize
+	target := max(pos, 0) / m.samples
 	from := m.index[0]
 	for _, e := range m.index {
 		if e.block > target {
@@ -380,9 +415,49 @@ func (m *demuxer) SeekTo(pos int64) error {
 func (m *demuxer) Length() (int64, bool) {
 	switch {
 	case m.total >= 0:
-		return m.total * frameSize, true
+		return m.total * m.samples, true
 	case m.estimate > 0:
-		return m.estimate * frameSize, false
+		return m.estimate * m.samples, false
 	}
 	return -1, false
+}
+
+// lookAhead reads the first blocks for what one block may not show: whether
+// there is SBR data at all, and for a mono stream whether it has parametric
+// stereo, which takes a payload that can be read. It goes back to the start. A
+// decoder of single packets cannot look ahead.
+func (m *demuxer) lookAhead() error {
+	c := &m.dec.config
+	var parser sbrParser
+	var f sbrFrame
+	var p core.Packet
+	for range probeBlocks {
+		err := m.Next(&p)
+		if err == io.EOF {
+			break
+		}
+		if err == nil {
+			_, err = m.dec.parse(p.Data)
+		}
+		if err != nil {
+			if errors.Is(err, ErrFormat) {
+				continue
+			}
+			return err
+		}
+		if m.dec.fills == 0 {
+			continue
+		}
+		c.SBR = true
+		if c.Channels != 1 {
+			break
+		}
+		parser.parse(&f, m.dec.payload[:m.dec.fillLen], 2*c.SampleRate, m.dec.fillPair)
+		if f.ok {
+			c.PS, c.PSAbsent = f.hasPS, !f.hasPS
+			break
+		}
+	}
+	m.block, m.total = 0, -1
+	return m.reposition(m.first)
 }
