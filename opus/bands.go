@@ -1,0 +1,641 @@
+package opus
+
+// The CELT band shapes: pulse vectors, splitting, folding and stereo
+// (RFC 6716 4.3.4), with the folding correction of RFC 8251 section 9.
+
+import "math"
+
+const (
+	celtBands    = 21
+	celtShort    = 120           // samples of a short block, 2.5 ms at 48 kHz
+	celtMaxFrame = 8 * celtShort // 20 ms
+	maxBandWidth = 22 * 8        // bins of the widest band
+	maxPulses    = 128           // the most a band codes
+
+	aggressive = 3 // the strongest spreading
+
+	allocSteps  = 6
+	fineOffset  = 21
+	maxFineBits = 8
+	thetaOffset = 4
+	thetaTwoN   = 16
+)
+
+// pvqU counts pulse vectors: V(n,k) = pvqU[n][k] + pvqU[n][k+1] vectors have n
+// dimensions and k pulses (RFC 6716 4.3.4.2). Entries past 32 bits saturate;
+// no valid band reaches them.
+var pvqU = func() *[maxBandWidth + 1][maxPulses + 2]uint32 {
+	u := new([maxBandWidth + 1][maxPulses + 2]uint32)
+	u[0][0] = 1
+	for n := 1; n <= maxBandWidth; n++ {
+		for k := 1; k <= maxPulses+1; k++ {
+			v := uint64(u[n-1][k]) + uint64(u[n][k-1]) + uint64(u[n-1][k-1])
+			u[n][k] = uint32(min(v, math.MaxUint32))
+		}
+	}
+	return u
+}()
+
+// decodeVector reads the k pulses of a band into y.
+func decodeVector(d *rangeDecoder, y []int32, k int) {
+	n := len(y)
+	total := uint64(pvqU[n][k]) + uint64(pvqU[n][k+1])
+	i := d.uint(uint32(min(total, math.MaxUint32)))
+	for j := range y {
+		row := &pvqU[n-j]
+		p := row[k+1]
+		var sign int32
+		if i >= p {
+			sign = -1
+			i -= p
+		}
+		from := k
+		p = row[k]
+		for p > i && k > 0 {
+			k--
+			p = row[k]
+		}
+		i -= min(p, i)
+		v := int32(from - k)
+		y[j] = (v + sign) ^ sign
+	}
+}
+
+func sqrt32(x float32) float32 { return float32(math.Sqrt(float64(x))) }
+
+// renormalize scales x to the norm gain.
+func renormalize(x []float32, gain float32) {
+	e := float32(1e-15)
+	for _, v := range x {
+		e += v * v
+	}
+	g := gain / sqrt32(e)
+	for i := range x {
+		x[i] *= g
+	}
+}
+
+// rotate is one pass of the spreading rotation.
+func rotate(x []float32, stride int, c, s float32) {
+	n := len(x)
+	for i := 0; i < n-stride; i++ {
+		a, b := x[i], x[i+stride]
+		x[i+stride] = c*b + s*a
+		x[i] = c*a - s*b
+	}
+	for i := n - 2*stride - 1; i >= 0; i-- {
+		a, b := x[i], x[i+stride]
+		x[i+stride] = c*b + s*a
+		x[i] = c*a - s*b
+	}
+}
+
+// unspread undoes the encoder's spreading (RFC 6716 4.3.4.3).
+func unspread(x []float32, stride, k, spread int) {
+	n := len(x)
+	if 2*k >= n || spread == 0 {
+		return
+	}
+	factor := [3]int{15, 10, 5}[spread-1]
+	gain := float32(n) / float32(n+factor*k)
+	theta := 0.5 * gain * gain
+	c := float32(math.Cos(0.5 * math.Pi * float64(theta)))
+	s := float32(math.Cos(0.5 * math.Pi * float64(1-theta)))
+	stride2 := 0
+	if n >= 8*stride {
+		stride2 = 1
+		for (stride2*stride2+stride2)*stride+(stride>>2) < n {
+			stride2++
+		}
+	}
+	n /= stride
+	for i := range stride {
+		part := x[i*n : (i+1)*n]
+		if stride2 != 0 {
+			rotate(part, stride2, s, c)
+		}
+		rotate(part, 1, c, s)
+	}
+}
+
+// haar is the Haar transform over pairs of blocks used to change the
+// time-frequency resolution (RFC 6716 4.3.4.5).
+func haar(x []float32, n0, stride int) {
+	n0 >>= 1
+	const h = 0.70710678
+	for i := range stride {
+		for j := range n0 {
+			a := h * x[stride*2*j+i]
+			b := h * x[stride*(2*j+1)+i]
+			x[stride*2*j+i] = a + b
+			x[stride*(2*j+1)+i] = a - b
+		}
+	}
+}
+
+// reorder moves between the interleaved and the per-block order of a band.
+func reorder(x []float32, n0, stride int, hadamard, interleave bool) {
+	var tmp [maxBandWidth]float32
+	n := n0 * stride
+	for i := range stride {
+		row := i
+		if hadamard {
+			row = celtOrdery[stride-2+i]
+		}
+		for j := range n0 {
+			if interleave {
+				tmp[j*stride+i] = x[row*n0+j]
+			} else {
+				tmp[row*n0+j] = x[j*stride+i]
+			}
+		}
+	}
+	copy(x[:n], tmp[:n])
+}
+
+func lcgRand(seed uint32) uint32 { return 1664525*seed + 1013904223 }
+
+func fracMul16(a, b int) int { return (16384 + int(int16(a))*int(int16(b))) >> 15 }
+
+func bitexactCos(x int) int {
+	x2 := int(int16((4096 + x*x) >> 13))
+	x2 = int(int16((32767 - x2) + fracMul16(x2, -7651+fracMul16(x2, 8277+fracMul16(-626, x2)))))
+	return 1 + x2
+}
+
+func bitexactLog2Tan(isin, icos int) int {
+	lc, ls := ilog(uint32(icos)), ilog(uint32(isin))
+	icos <<= 15 - lc
+	isin <<= 15 - ls
+	return (ls-lc)<<11 + fracMul16(isin, fracMul16(isin, -2597)+7932) - fracMul16(icos, fracMul16(icos, -2597)+7932)
+}
+
+func isqrt(v uint32) int {
+	r := int(math.Sqrt(float64(v)))
+	for r*r > int(v) {
+		r--
+	}
+	for (r+1)*(r+1) <= int(v) {
+		r++
+	}
+	return r
+}
+
+// pulseCount is the number of pulses of pseudo-pulse index i.
+func pulseCount(i int) int {
+	if i < 8 {
+		return i
+	}
+	return (8 + i&7) << (i>>3 - 1)
+}
+
+func bitsCache(band, lm int) []uint8 {
+	return celtCacheBits[celtCacheIndex[(lm+1)*celtBands+band]:]
+}
+
+func bitsToPulses(band, lm, bits int) int {
+	cache := bitsCache(band, lm)
+	lo, hi := 0, int(cache[0])
+	bits--
+	for range 6 {
+		mid := (lo + hi + 1) >> 1
+		if int(cache[mid]) >= bits {
+			hi = mid
+		} else {
+			lo = mid
+		}
+	}
+	low := -1
+	if lo != 0 {
+		low = int(cache[lo])
+	}
+	if bits-low <= int(cache[hi])-bits {
+		return lo
+	}
+	return hi
+}
+
+func pulsesToBits(band, lm, pulses int) int {
+	if pulses == 0 {
+		return 0
+	}
+	return int(bitsCache(band, lm)[pulses]) + 1
+}
+
+// bandDecoder holds what the bands of one frame share.
+type bandDecoder struct {
+	d         *rangeDecoder
+	band      int
+	spread    int
+	intensity int
+	tfChange  int
+	remaining int // bits left, in eighths
+	seed      uint32
+}
+
+// quant decodes one band, or one half of a split band, into x (and y for
+// stereo), and returns which blocks received pulses. b is the bit budget in
+// eighths, blocks the number of short blocks, lowband the earlier spectrum to
+// fold from (nil for noise) and lowbandOut where to leave this band for later
+// folding.
+func (q *bandDecoder) quant(x, y []float32, b, blocks int, lowband []float32, lm int,
+	lowbandOut []float32, level int, gain float32, scratch []float32, fill int) int {
+	n := len(x)
+	n0 := n
+	nb := n
+	b0 := blocks
+	stereo := y != nil
+	split := stereo
+	long := b0 == 1
+	timeDivide, recombine := 0, 0
+	inv := false
+	var mid, side float32
+	cm := 0
+	nb /= blocks
+	nb0 := nb
+
+	if n == 1 {
+		c := x
+		for i := 0; ; i++ {
+			sign := uint32(0)
+			if q.remaining >= 1<<bitRes {
+				sign = q.d.bits(1)
+				q.remaining -= 1 << bitRes
+				b -= 1 << bitRes
+			}
+			c[0] = 1
+			if sign != 0 {
+				c[0] = -1
+			}
+			if i == 1 || !stereo {
+				break
+			}
+			c = y
+		}
+		if lowbandOut != nil {
+			lowbandOut[0] = x[0]
+		}
+		return 1
+	}
+
+	tfChange := q.tfChange
+	if !stereo && level == 0 {
+		if tfChange > 0 {
+			recombine = tfChange
+		}
+		if lowband != nil && (recombine != 0 || nb&1 == 0 && tfChange < 0 || b0 > 1) {
+			scratch = scratch[:n]
+			copy(scratch, lowband)
+			lowband = scratch
+		}
+		for k := range recombine {
+			table := [16]uint8{0, 1, 1, 1, 2, 3, 3, 3, 2, 3, 3, 3, 2, 3, 3, 3}
+			if lowband != nil {
+				haar(lowband, n>>k, 1<<k)
+			}
+			fill = int(table[fill&0xf]) | int(table[fill>>4&0xf])<<2
+		}
+		blocks >>= recombine
+		nb <<= recombine
+		for nb&1 == 0 && tfChange < 0 {
+			if lowband != nil {
+				haar(lowband, nb, blocks)
+			}
+			fill |= fill << blocks
+			blocks <<= 1
+			nb >>= 1
+			timeDivide++
+			tfChange++
+		}
+		b0 = blocks
+		nb0 = nb
+		if b0 > 1 && lowband != nil {
+			reorder(lowband, nb>>recombine, b0<<recombine, long, false)
+		}
+	}
+
+	i := q.band
+	cache := bitsCache(i, lm)
+	if !stereo && lm != -1 && b > int(cache[cache[0]])+12 && n > 2 {
+		n >>= 1
+		y = x[n : 2*n]
+		x = x[:n]
+		split = true
+		lm--
+		if blocks == 1 {
+			fill = fill&1 | fill<<1
+		}
+		blocks = (blocks + 1) >> 1
+	}
+
+	if !split {
+		k := bitsToPulses(i, lm, b)
+		curr := pulsesToBits(i, lm, k)
+		q.remaining -= curr
+		for q.remaining < 0 && k > 0 {
+			q.remaining += curr
+			k--
+			curr = pulsesToBits(i, lm, k)
+			q.remaining -= curr
+		}
+		if k != 0 {
+			cm = q.pulses(x, pulseCount(k), blocks, gain)
+		} else {
+			mask := 1<<blocks - 1
+			fill &= mask
+			switch {
+			case fill == 0:
+				clear(x)
+			case lowband == nil:
+				// Noise.
+				for j := range x {
+					q.seed = lcgRand(q.seed)
+					x[j] = float32(int32(q.seed) >> 20)
+				}
+				cm = mask
+				renormalize(x, gain)
+			default:
+				// Folded spectrum, with a little noise.
+				for j := range x {
+					q.seed = lcgRand(q.seed)
+					t := float32(-1.0 / 256)
+					if q.seed&0x8000 != 0 {
+						t = 1.0 / 256
+					}
+					x[j] = lowband[j] + t
+				}
+				cm = fill
+				renormalize(x, gain)
+			}
+		}
+	} else {
+		itheta := 0
+		pulseCap := int(celtLogN[i]) + lm<<bitRes
+		offset := pulseCap >> 1
+		if stereo && n == 2 {
+			offset -= thetaTwoN
+		} else {
+			offset -= thetaOffset
+		}
+		qn := resolution(n, b, offset, pulseCap, stereo)
+		if stereo && i >= q.intensity {
+			qn = 1
+		}
+		tell := q.d.tellFrac()
+		if qn != 1 {
+			itheta = q.angle(qn, n, b0, stereo) * 16384 / qn
+		} else if stereo {
+			if b > 2<<bitRes && q.remaining > 2<<bitRes {
+				inv = q.d.bitLogp(2)
+			}
+		}
+		qalloc := q.d.tellFrac() - tell
+		b -= qalloc
+
+		origFill := fill
+		var imid, iside, delta int
+		switch itheta {
+		case 0:
+			imid = 32767
+			fill &= 1<<blocks - 1
+			delta = -16384
+		case 16384:
+			iside = 32767
+			fill &= (1<<blocks - 1) << blocks
+			delta = 16384
+		default:
+			imid = bitexactCos(itheta)
+			iside = bitexactCos(16384 - itheta)
+			delta = fracMul16((n-1)<<7, bitexactLog2Tan(iside, imid))
+		}
+		mid = float32(imid) / 32768
+		side = float32(iside) / 32768
+
+		if n == 2 && stereo {
+			sbits := 0
+			if itheta != 0 && itheta != 16384 {
+				sbits = 1 << bitRes
+			}
+			mbits := b - sbits
+			q.remaining -= qalloc + sbits
+			x2, y2 := x, y
+			if itheta > 8192 {
+				x2, y2 = y, x
+			}
+			sign := 0
+			if sbits != 0 {
+				sign = int(q.d.bits(1))
+			}
+			s := float32(1 - 2*sign)
+			cm = q.quant(x2, nil, mbits, blocks, lowband, lm, lowbandOut, level, gain, scratch, origFill)
+			y2[0] = -s * x2[1]
+			y2[1] = s * x2[0]
+			x[0] *= mid
+			x[1] *= mid
+			y[0] *= side
+			y[1] *= side
+			for j := range 2 {
+				t := x[j]
+				x[j] = t - y[j]
+				y[j] = t + y[j]
+			}
+		} else {
+			var lowband2, out1 []float32
+			nextLevel := 0
+			if b0 > 1 && !stereo && itheta&0x3fff != 0 {
+				if itheta > 8192 {
+					delta -= delta >> (4 - lm)
+				} else {
+					delta = min(0, delta+(n<<bitRes>>(5-lm)))
+				}
+			}
+			mbits := max(0, min(b, (b-delta)/2))
+			sbits := b - mbits
+			q.remaining -= qalloc
+			if lowband != nil && !stereo {
+				lowband2 = lowband[n:]
+			}
+			if stereo {
+				out1 = lowbandOut
+			} else {
+				nextLevel = level + 1
+			}
+			midGain := gain * mid
+			if stereo {
+				midGain = 1
+			}
+			shift := 0
+			if !stereo {
+				shift = b0 >> 1
+			}
+			rebalance := q.remaining
+			if mbits >= sbits {
+				cm = q.quant(x, nil, mbits, blocks, lowband, lm, out1, nextLevel, midGain, scratch, fill)
+				rebalance = mbits - (rebalance - q.remaining)
+				if rebalance > 3<<bitRes && itheta != 0 {
+					sbits += rebalance - 3<<bitRes
+				}
+				cm |= q.quant(y, nil, sbits, blocks, lowband2, lm, nil, nextLevel, gain*side, nil, fill>>blocks) << shift
+			} else {
+				cm = q.quant(y, nil, sbits, blocks, lowband2, lm, nil, nextLevel, gain*side, nil, fill>>blocks) << shift
+				rebalance = sbits - (rebalance - q.remaining)
+				if rebalance > 3<<bitRes && itheta != 16384 {
+					mbits += rebalance - 3<<bitRes
+				}
+				cm |= q.quant(x, nil, mbits, blocks, lowband, lm, out1, nextLevel, midGain, scratch, fill)
+			}
+		}
+	}
+
+	// Undo the transforms.
+	switch {
+	case stereo:
+		if n != 2 {
+			stereoMerge(x, y, mid)
+		}
+		if inv {
+			for j := range y {
+				y[j] = -y[j]
+			}
+		}
+	case level == 0:
+		// x was not narrowed by a split at this level.
+		x = x[:n0]
+		if b0 > 1 {
+			reorder(x, nb>>recombine, b0<<recombine, long, true)
+		}
+		nb = nb0
+		blocks = b0
+		for range timeDivide {
+			blocks >>= 1
+			nb <<= 1
+			cm |= cm >> blocks
+			haar(x, nb, blocks)
+		}
+		for k := range recombine {
+			table := [16]uint8{0x00, 0x03, 0x0c, 0x0f, 0x30, 0x33, 0x3c, 0x3f, 0xc0, 0xc3, 0xcc, 0xcf, 0xf0, 0xf3, 0xfc, 0xff}
+			cm = int(table[cm&0xf])
+			haar(x, n0>>k, 1<<k)
+		}
+		blocks <<= recombine
+		if lowbandOut != nil {
+			s := sqrt32(float32(n0))
+			for j, v := range x {
+				lowbandOut[j] = s * v
+			}
+		}
+		cm &= 1<<blocks - 1
+	}
+	return cm
+}
+
+// pulses decodes a band's pulse vector (RFC 6716 4.3.4.2).
+func (q *bandDecoder) pulses(x []float32, k, blocks int, gain float32) int {
+	var buf [maxBandWidth]int32
+	y := buf[:len(x)]
+	decodeVector(q.d, y, k)
+	var ryy float32
+	for _, v := range y {
+		ryy += float32(v) * float32(v)
+	}
+	g := gain / sqrt32(ryy)
+	for i, v := range y {
+		x[i] = g * float32(v)
+	}
+	unspread(x, blocks, k, q.spread)
+	if blocks <= 1 {
+		return 1
+	}
+	n0 := len(x) / blocks
+	mask := 0
+	for i := range blocks {
+		for _, v := range y[i*n0 : (i+1)*n0] {
+			if v != 0 {
+				mask |= 1 << i
+				break
+			}
+		}
+	}
+	return mask
+}
+
+// resolution is the number of steps of a split angle (RFC 6716 4.3.4.4).
+func resolution(n, b, offset, pulseCap int, stereo bool) int {
+	steps := [8]int{16384, 17866, 19483, 21247, 23170, 25267, 27554, 30048}
+	n2 := 2*n - 1
+	if stereo && n == 2 {
+		n2--
+	}
+	qb := min(b-pulseCap-4<<bitRes, (b+n2*offset)/n2)
+	qb = min(8<<bitRes, qb)
+	if qb < 1<<bitRes>>1 {
+		return 1
+	}
+	qn := steps[qb&7] >> (14 - qb>>bitRes)
+	return (qn + 1) >> 1 << 1
+}
+
+// angle decodes the split angle, from 0 to qn.
+func (q *bandDecoder) angle(qn, n, blocks int, stereo bool) int {
+	d := q.d
+	switch {
+	case stereo && n > 2:
+		// A step distribution.
+		const p0 = 3
+		x0 := qn / 2
+		ft := uint32(p0*(x0+1) + x0)
+		fs := int(d.decode(ft))
+		var x int
+		if fs < (x0+1)*p0 {
+			x = fs / p0
+		} else {
+			x = x0 + 1 + (fs - (x0+1)*p0)
+		}
+		if x <= x0 {
+			d.update(uint32(p0*x), uint32(p0*(x+1)), ft)
+		} else {
+			d.update(uint32(x-1-x0+(x0+1)*p0), uint32(x-x0+(x0+1)*p0), ft)
+		}
+		return x
+	case blocks > 1 || stereo:
+		return int(d.uint(uint32(qn + 1)))
+	}
+	// A triangular distribution.
+	half := qn >> 1
+	ft := (half + 1) * (half + 1)
+	fm := int(d.decode(uint32(ft)))
+	var theta, fs, fl int
+	if fm < half*(half+1)>>1 {
+		theta = (isqrt(uint32(8*fm+1)) - 1) >> 1
+		fs = theta + 1
+		fl = theta * (theta + 1) >> 1
+	} else {
+		theta = (2*(qn+1) - isqrt(uint32(8*(ft-fm-1)+1))) >> 1
+		fs = qn + 1 - theta
+		fl = ft - ((qn+1-theta)*(qn+2-theta))>>1
+	}
+	d.update(uint32(fl), uint32(fl+fs), uint32(ft))
+	return theta
+}
+
+// stereoMerge turns a mid and a side shape into left and right.
+func stereoMerge(x, y []float32, mid float32) {
+	var xp, side float32
+	for j := range x {
+		xp += x[j] * y[j]
+		side += y[j] * y[j]
+	}
+	xp *= mid
+	el := mid*mid + side - 2*xp
+	er := mid*mid + side + 2*xp
+	if er < 6e-4 || el < 6e-4 {
+		copy(y, x)
+		return
+	}
+	lg, rg := 1/sqrt32(el), 1/sqrt32(er)
+	for j := range x {
+		l, r := mid*x[j], y[j]
+		x[j] = lg * (l - r)
+		y[j] = rg * (l + r)
+	}
+}
