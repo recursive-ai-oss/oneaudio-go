@@ -1,0 +1,368 @@
+package aac
+
+// From quantised values to time samples: inverse quantisation, the joint stereo
+// tools, perceptual noise substitution, temporal noise shaping and the
+// filterbank (TS 26.410 and ISO/IEC 14496-3, 4.6).
+
+import (
+	"math"
+
+	"recursiveai.org/go/oneaudio/internal/dsp"
+)
+
+// pow43 holds n^(4/3).
+var pow43 = func() (t [8192]float32) {
+	for i := range t {
+		t[i] = float32(math.Pow(float64(i), 4.0/3))
+	}
+	return t
+}()
+
+// power2 returns 2^(e/4).
+func power2(e int) float32 {
+	return float32(math.Ldexp(quarter[e&3], e>>2))
+}
+
+var quarter = [4]float64{1, math.Pow(2, 0.25), math.Sqrt2, math.Pow(2, 0.75)}
+
+// The reflection coefficients of TNS, sin(i*pi/(2^res - 1)) for i >= 0 and
+// sin(i*pi/(2^res + 1)) for i < 0, indexed by i + 2^(res-1).
+var tnsCoefficients = func() (t [2][]float32) {
+	for r := range t {
+		res := r + 3
+		for i := -1 << (res - 1); i < 1<<(res-1); i++ {
+			d := float64(int(1)<<res - 1)
+			if i < 0 {
+				d += 2
+			}
+			t[r] = append(t[r], float32(math.Sin(float64(i)*math.Pi/d)))
+		}
+	}
+	return t
+}()
+
+// The number of bands TNS may reach, by sampling frequency index from 48 kHz,
+// for long and short windows.
+var tnsMaxBands = [13][2]int{
+	3: {40, 14}, 4: {42, 14}, 5: {51, 14}, 6: {46, 14}, 7: {46, 14},
+	8: {42, 14}, 9: {42, 14}, 10: {42, 14}, 11: {39, 14},
+}
+
+var sfbBands = [13]struct{ long, short []uint16 }{
+	3:  {sfb48_1024, sfb48_128},
+	4:  {sfb48_1024, sfb48_128},
+	5:  {sfb32_1024, sfb48_128},
+	6:  {sfb24_1024, sfb24_128},
+	7:  {sfb24_1024, sfb24_128},
+	8:  {sfb16_1024, sfb16_128},
+	9:  {sfb16_1024, sfb16_128},
+	10: {sfb16_1024, sfb16_128},
+	11: {sfb8_1024, sfb8_128},
+}
+
+var (
+	longTransform  = dsp.NewIMDCT(frameSize, 1.0/frameSize)
+	shortTransform = dsp.NewIMDCT(shortSize, 1.0/shortSize)
+
+	// The rising halves of the windows, by window_shape: sine, then
+	// Kaiser-Bessel derived.
+	longWindows  = [2][]float32{sineWindow(frameSize), kbdWindow(frameSize, 4)}
+	shortWindows = [2][]float32{sineWindow(shortSize), kbdWindow(shortSize, 6)}
+)
+
+func sineWindow(n int) []float32 {
+	w := make([]float32, n)
+	for i := range w {
+		w[i] = float32(math.Sin(math.Pi / float64(2*n) * (float64(i) + 0.5)))
+	}
+	return w
+}
+
+func kbdWindow(n int, alpha float64) []float32 {
+	bessel := func(x float64) float64 {
+		sum, term := 1.0, 1.0
+		for k := 1; term > sum*1e-18; k++ {
+			term *= x * x / float64(4*k*k)
+			sum += term
+		}
+		return sum
+	}
+	kaiser := make([]float64, n+1)
+	total := 0.0
+	for i := range kaiser {
+		x := float64(2*i)/float64(n) - 1
+		kaiser[i] = bessel(math.Pi * alpha * math.Sqrt(1-x*x))
+		total += kaiser[i]
+	}
+	w := make([]float32, n)
+	sum := 0.0
+	for i := range w {
+		sum += kaiser[i]
+		w[i] = float32(math.Sqrt(sum / total))
+	}
+	return w
+}
+
+// dequantize turns the quantised values into the spectrum.
+func (c *channel) dequantize() {
+	clear(c.spec[:])
+	info := &c.info
+	window := 0
+	for g := range info.groups {
+		for b := range info.maxSfb {
+			i := g*info.maxSfb + b
+			if book := c.book[i]; book == zeroBook || book > escapeBook {
+				continue
+			}
+			gain := power2(int(c.scale[i]) - 100)
+			from, to := int(info.offsets[b]), int(info.offsets[b+1])
+			for w := window; w < window+info.groupLen[g]; w++ {
+				x := c.spec[w*shortSize+from : w*shortSize+to]
+				for k, q := range c.quant[w*shortSize+from : w*shortSize+to] {
+					n := q
+					if n < 0 {
+						n = -n
+					}
+					var v float32
+					if int(n) < len(pow43) {
+						v = pow43[n]
+					} else {
+						v = float32(math.Pow(float64(n), 4.0/3))
+					}
+					if q < 0 {
+						v = -v
+					}
+					x[k] = v * gain
+				}
+			}
+		}
+		window += info.groupLen[g]
+	}
+	// Pulses can land above max_sfb, where no scalefactor applies; those values
+	// stay zero.
+}
+
+// noise fills one band of one window with noise of energy 2^(e/2), advancing
+// the generator.
+func noise(x []float32, e int, state *uint32) {
+	s := *state
+	energy := 0.0
+	for i := range x {
+		s = s*1664525 + 1013904223
+		v := float32(int32(s) >> 8)
+		x[i] = v
+		energy += float64(v) * float64(v)
+	}
+	*state = s
+	if energy == 0 {
+		return
+	}
+	g := power2(e) * float32(1/math.Sqrt(energy))
+	for i := range x {
+		x[i] *= g
+	}
+}
+
+// substituteNoise applies PNS to the channels of the block. A band of a channel
+// pair that uses noise in both channels and has its ms_used flag set gets the
+// same noise in both.
+func (d *Decoder) substituteNoise() {
+	var seeds [8 * 16]uint32 // the generator's state for each window and band of the left channel
+	for n := range d.config.Channels {
+		c := &d.ch[n]
+		info := &c.info
+		window := 0
+		for g := range info.groups {
+			for w := window; w < window+info.groupLen[g]; w++ {
+				for b := range info.maxSfb {
+					i := g*info.maxSfb + b
+					if c.book[i] != noiseBook {
+						continue
+					}
+					x := c.spec[w*shortSize+int(info.offsets[b]) : w*shortSize+int(info.offsets[b+1])]
+					correlated := d.commonWindow && d.msPresent != 0 && d.msUsed[i] && d.ch[0].book[i] == noiseBook
+					// Long blocks have one window, so w*16+b stays in range.
+					k := (w*16 + b) % len(seeds)
+					if correlated && n == 1 {
+						seed := seeds[k]
+						noise(x, int(c.scale[i]), &seed)
+						continue
+					}
+					if n == 0 {
+						seeds[k] = d.random
+					}
+					noise(x, int(c.scale[i]), &d.random)
+				}
+			}
+			window += info.groupLen[g]
+		}
+	}
+}
+
+// jointStereo applies M/S and intensity stereo to a channel pair with a common
+// window.
+func (d *Decoder) jointStereo() {
+	left, right := &d.ch[0], &d.ch[1]
+	info := &right.info
+	window := 0
+	for g := range info.groups {
+		for b := range info.maxSfb {
+			i := g*info.maxSfb + b
+			ms := d.msPresent != 0 && d.msUsed[i]
+			book := right.book[i]
+			intensity := book == intensityBook || book == intensityBook2
+			if !intensity && (!ms || book == noiseBook || left.book[i] == noiseBook) {
+				continue
+			}
+			var gain float32
+			if intensity {
+				gain = power2(-int(right.scale[i]))
+				if (book == intensityBook2) != (d.msPresent == 1 && d.msUsed[i]) {
+					gain = -gain
+				}
+			}
+			from, to := int(info.offsets[b]), int(info.offsets[b+1])
+			for w := window; w < window+info.groupLen[g]; w++ {
+				l := left.spec[w*shortSize+from : w*shortSize+to]
+				r := right.spec[w*shortSize+from : w*shortSize+to]
+				for k, x := range l {
+					if intensity {
+						r[k] = x * gain
+					} else {
+						l[k], r[k] = x+r[k], x-r[k]
+					}
+				}
+			}
+		}
+		window += info.groupLen[g]
+	}
+}
+
+// shapeNoise runs the TNS synthesis filters over the spectrum.
+func (d *Decoder) shapeNoise(c *channel) {
+	info := &c.info
+	bands := len(info.offsets) - 1
+	windows, limit := 1, tnsMaxBands[d.rateIndex][0]
+	if info.sequence == eightShort {
+		windows, limit = 8, tnsMaxBands[d.rateIndex][1]
+	}
+	limit = min(limit, info.maxSfb)
+	for w := range windows {
+		t := &c.filter[w]
+		bottom := bands
+		for i := range t.n {
+			f := &t.filters[i]
+			top := bottom
+			bottom = max(top-f.length, 0)
+			if f.order == 0 {
+				continue
+			}
+			from, to := int(info.offsets[min(bottom, limit)]), int(info.offsets[min(top, limit)])
+			if from >= to {
+				continue
+			}
+			// Reflection coefficients to the direct form.
+			var a, prev [12]float32
+			for m := range f.order {
+				k := f.coef[m]
+				prev = a
+				for j := range m {
+					a[j] = prev[j] + k*prev[m-1-j]
+				}
+				a[m] = k
+			}
+			x := c.spec[w*shortSize+from : w*shortSize+to]
+			var state [12]float32 // past outputs, the latest first
+			for n := range x {
+				j := n
+				if f.downward {
+					j = len(x) - 1 - n
+				}
+				y := x[j]
+				for m := range f.order {
+					y -= a[m] * state[m]
+				}
+				copy(state[1:f.order], state[:f.order-1])
+				state[0] = y
+				x[j] = y
+			}
+		}
+	}
+}
+
+// filterbank turns the spectrum of c into its next frameSize time samples.
+func (d *Decoder) filterbank(c *channel) {
+	info := &c.info
+	out := &c.time
+	long, short := longWindows[info.shape], shortWindows[info.shape]
+	const flat = (frameSize - shortSize) / 2 // 448
+
+	if info.sequence == eightShort {
+		z := &d.window
+		clear(z[:])
+		var y [2 * shortSize]float32
+		rise := shortWindows[c.prevShape]
+		for w := range 8 {
+			shortTransform.Transform(y[:], c.spec[w*shortSize:], d.work[:])
+			at := z[flat+w*shortSize:][:2*shortSize]
+			for i := range shortSize {
+				at[i] += y[i] * rise[i]
+				at[shortSize+i] += y[shortSize+i] * short[shortSize-1-i]
+			}
+			rise = short
+		}
+		for i := range out {
+			out[i] = c.overlap[i] + z[i]
+		}
+		copy(c.overlap[:], z[frameSize:])
+	} else {
+		y := &d.window
+		longTransform.Transform(y[:], c.spec[:], d.work[:])
+		if info.sequence == longStop {
+			rise := shortWindows[c.prevShape]
+			copy(out[:flat], c.overlap[:flat])
+			for i := range shortSize {
+				out[flat+i] = c.overlap[flat+i] + y[flat+i]*rise[i]
+			}
+			for i := flat + shortSize; i < frameSize; i++ {
+				out[i] = c.overlap[i] + y[i]
+			}
+		} else {
+			rise := longWindows[c.prevShape]
+			for i := range out {
+				out[i] = c.overlap[i] + y[i]*rise[i]
+			}
+		}
+		second := y[frameSize:]
+		if info.sequence == longStart {
+			copy(c.overlap[:flat], second)
+			for i := range shortSize {
+				c.overlap[flat+i] = second[flat+i] * short[shortSize-1-i]
+			}
+			clear(c.overlap[flat+shortSize:])
+		} else {
+			for i := range c.overlap {
+				c.overlap[i] = second[i] * long[frameSize-1-i]
+			}
+		}
+	}
+	c.prevShape = info.shape
+
+	// Damaged data can ask for any level. Holding it to 16 times full scale
+	// keeps everything that follows finite.
+	const limit = 16 * 32768
+	for _, b := range [2]*[frameSize]float32{out, &c.overlap} {
+		for i, v := range b {
+			if !(v >= -limit && v <= limit) {
+				switch {
+				case v > limit:
+					b[i] = limit
+				case v < -limit:
+					b[i] = -limit
+				default:
+					b[i] = 0
+				}
+			}
+		}
+	}
+}
