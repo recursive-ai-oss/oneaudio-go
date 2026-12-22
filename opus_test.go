@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -365,6 +366,8 @@ func FuzzOpenOggOpus(f *testing.F) {
 	f.Add(a, int64(100))
 	f.Add(slices.Concat(a, b), int64(4000))
 	f.Add(a[:len(a)-3], int64(0))
+	broken := opusFile{serial: 2}.pages(packets)
+	f.Add(slices.Concat(a, broken[0], broken[2]), int64(100))
 	f.Fuzz(func(t *testing.T, data []byte, at int64) {
 		s, err := oneaudio.Open(bytes.NewReader(data), oneaudio.WithLimits(oneaudio.Limits{MaxSilence: 1e9}))
 		if err != nil {
@@ -446,5 +449,27 @@ func TestOggOpusBadStart(t *testing.T) {
 		if _, err := oneaudio.Open(bytes.NewReader(b)); !errors.Is(err, oneaudio.ErrFormat) {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+// Links of a few bytes each, every one with another channel mapping, must not
+// cost a decoder apiece.
+func TestOggOpusManyLinks(t *testing.T) {
+	var b []byte
+	for i := range 2000 {
+		head := append(oggtest.OpusHead(2, 0, 0)[:18], 1, 2, byte(2*(i%2)), 0, 1) // two streams, coupled or not
+		w := &oggtest.Writer{Serial: uint32(i)}
+		b = append(b, w.Packets(oggtest.BOS, 0, head)...)
+		b = append(b, w.Packets(0, 0, oggtest.OpusTags)...)
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	got, err := readAll(openBytes(t, b))
+	runtime.ReadMemStats(&after)
+	if err != nil || len(got) != 0 {
+		t.Fatal(len(got), err)
+	}
+	if n := after.TotalAlloc - before.TotalAlloc; n > 32<<20 {
+		t.Fatalf("%d bytes allocated for %d bytes of input", n, len(b))
 	}
 }
