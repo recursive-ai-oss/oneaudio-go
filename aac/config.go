@@ -30,8 +30,9 @@ type Config struct {
 	// SBR and PS report that the config declares spectral band replication or
 	// parametric stereo. A stream may use both without declaring them.
 	SBR, PS bool
-	// SBRAbsent reports that the config declares there is no SBR.
-	SBRAbsent bool
+	// SBRAbsent and PSAbsent report that the config declares there is no SBR,
+	// or no parametric stereo.
+	SBRAbsent, PSAbsent bool
 	// ExtensionRate is the declared output rate of SBR, or 0.
 	ExtensionRate int
 
@@ -122,6 +123,7 @@ func ParseConfig(b []byte) (Config, error) {
 			c.ExtensionRate = rate()
 			if r.left() >= 12 && r.read(11) == 0x548 {
 				c.PS = r.bit()
+				c.PSAbsent = !c.PS
 			}
 		} else {
 			c.SBRAbsent = true
@@ -130,8 +132,14 @@ func ParseConfig(b []byte) (Config, error) {
 			return bad(ErrFormat, "")
 		}
 	}
+	if c.Channels != 1 {
+		c.PS = false // parametric stereo makes two channels of one
+	}
 	if err := c.check(); err != nil {
 		return Config{}, err
+	}
+	if c.SBR && c.ExtensionRate != 0 && c.ExtensionRate != 2*c.SampleRate && c.ExtensionRate != c.SampleRate {
+		return bad(errors.ErrUnsupported, "SBR output at %d Hz from a core at %d Hz", c.ExtensionRate, c.SampleRate)
 	}
 	return c, nil
 }

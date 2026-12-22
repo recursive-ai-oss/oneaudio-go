@@ -99,6 +99,8 @@ func (d *Decoder) parse(data []byte) (int, error) {
 	d.commonWindow = false
 	d.msPresent = 0
 	channels, used := 0, 0
+	d.fills, d.fillLen, d.singles = 0, 0, 0
+	previous := elementEND
 	for {
 		id := r.read(3)
 		if r.overrun() {
@@ -125,6 +127,7 @@ func (d *Decoder) parse(data []byte) (int, error) {
 				return 0, d.damaged("two elements for one channel")
 			}
 			used |= 1 << n
+			d.singles++
 			err = d.channelStream(&d.ch[n], false)
 			channels++
 		case elementCPE:
@@ -165,13 +168,20 @@ func (d *Decoder) parse(data []byte) (int, error) {
 			if n == 15 {
 				n += r.read(8) - 1
 			}
-			r.skip(8 * n)
+			d.fill(n, previous)
 		case elementEND:
 			if r.overrun() {
 				return 0, d.damaged("%v", errTruncated)
 			}
 			if channels != d.config.Channels {
 				return 0, d.damaged("block holds %d channels of %d", channels, d.config.Channels)
+			}
+			// Two channels that are two single channel elements, each with
+			// its own SBR data, are dual mono.
+			if d.fills > 1 || d.fills == 1 && d.singles > 1 {
+				if !d.config.SBRAbsent {
+					return 0, unsupported("dual mono SBR")
+				}
 			}
 			r.align()
 			return r.pos >> 3, nil
@@ -182,7 +192,26 @@ func (d *Decoder) parse(data []byte) (int, error) {
 		if r.overrun() {
 			return 0, d.damaged("%v", errTruncated)
 		}
+		previous = id
 	}
+}
+
+// fill reads a fill element of n bytes, keeping the SBR data it may hold for
+// the channel element before it.
+func (d *Decoder) fill(n, previous int) {
+	r := &d.bits
+	if n > 0 && (previous == elementSCE || previous == elementCPE) && 8*n <= r.left() {
+		if t := r.peek(4); t == sbrExtension || t == sbrExtensionCR {
+			if d.fills++; d.fills == 1 {
+				for i := range n {
+					d.payload[i] = byte(r.read(8))
+				}
+				d.fillLen, d.fillPair = n, previous == elementCPE
+				return
+			}
+		}
+	}
+	r.skip(8 * n)
 }
 
 func (d *Decoder) excess() error {

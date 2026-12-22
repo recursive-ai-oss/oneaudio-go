@@ -10,9 +10,19 @@ import (
 // an MP4 or Matroska file. It satisfies oneaudio.Decoder. It is for one
 // goroutine at a time.
 //
-// Perceptual noise substitution draws its noise from a generator that Reset
-// restarts, so output is the same on every run, but noise bands decoded after a
-// seek differ in their samples (not in their energy) from a linear decode.
+// A stream with spectral band replication (SBR, HE-AAC) gives 2048 frames a
+// packet at twice the core's sampling rate, and parametric stereo (HE-AAC v2)
+// makes two channels of one. A configuration need not declare either: without
+// a declaration, the first packet Decode accepts settles the format. A mono
+// stream with SBR whose first packet does not yet show whether it has
+// parametric stereo comes out as two equal channels until it does.
+//
+// As in TS 26.410, a packet's SBR data applies to the next packet's audio.
+//
+// Output is the same on every run. Noise (perceptual noise substitution and
+// SBR's noise floor) is drawn from generators that Reset restarts, so noise
+// decoded after a seek differs in its samples, though not in its energy, from a
+// linear decode.
 type Decoder struct {
 	config    Config
 	format    core.Format
@@ -28,6 +38,16 @@ type Decoder struct {
 	ch     [2]channel
 	random uint32
 
+	// What the block's fill elements hold.
+	fills, fillLen, singles int
+	fillPair                bool
+	payload                 [maxSBRBytes]byte
+
+	settled   bool        // the output format is final
+	probedSBR bool        // the last block probed shows SBR
+	sbr       *sbrDecoder // nil without SBR
+	output    [2][2 * frameSize]float32
+
 	// Scratch space of the filterbank.
 	window [2 * frameSize]float32
 	work   [frameSize / 2]complex64
@@ -37,8 +57,8 @@ const noiseSeed = 0x1f2e3d4c
 
 // NewDecoder returns a decoder for the stream that config, an
 // AudioSpecificConfig, describes. AAC LC with one or two channels and a
-// sampling rate of 8 to 48 kHz is decoded; anything else gives an error
-// wrapping errors.ErrUnsupported.
+// sampling rate of 8 to 48 kHz is decoded, alone or with SBR and parametric
+// stereo; anything else gives an error wrapping errors.ErrUnsupported.
 func NewDecoder(config []byte, opts ...Option) (*Decoder, error) {
 	o := core.Resolve(opts)
 	if len(config) > o.Limits.MaxHeaderBytes {
@@ -47,9 +67,6 @@ func NewDecoder(config []byte, opts ...Option) (*Decoder, error) {
 	c, err := ParseConfig(config)
 	if err != nil {
 		return nil, err
-	}
-	if c.SBR {
-		return nil, unsupported("spectral band replication")
 	}
 	return newDecoder(c, o), nil
 }
@@ -61,33 +78,72 @@ func newDecoder(c Config, o core.Options) *Decoder {
 		limits:    o.Limits,
 		rateIndex: rateIndex(c.SampleRate),
 		random:    noiseSeed,
-		format: core.Format{
-			SampleRate: c.SampleRate,
-			Channels:   c.Channels,
-			Codec:      core.AAC,
-			Layout:     core.DefaultLayout(c.Channels),
-		},
+		format:    core.Format{Codec: core.AAC},
 	}
+	channels := c.Channels
+	if c.PS {
+		channels = 2
+	}
+	d.setFormat(c.SBR, channels)
 	return d
 }
 
 // Config is what the decoder was made with.
 func (d *Decoder) Config() Config { return d.config }
 
-// Format is the output format.
+// downsampled reports that the configuration asks for SBR at the core's rate.
+func (d *Decoder) downsampled() bool {
+	return d.config.SBR && d.config.ExtensionRate == d.config.SampleRate
+}
+
+func (d *Decoder) setFormat(sbr bool, channels int) {
+	rate := d.config.SampleRate
+	if sbr && !d.downsampled() {
+		rate *= 2
+	}
+	d.format.SampleRate, d.format.Channels = rate, channels
+	d.format.Layout = core.DefaultLayout(channels)
+}
+
+// Format is the output format: see oneaudio.Decoder. It is what the
+// configuration declares until the first successful Decode.
 func (d *Decoder) Format() core.Format { return d.format }
 
-// MaxFrames is the most frames one packet can give.
-func (d *Decoder) MaxFrames() int { return frameSize }
+// MaxFrames is the most frames one packet can give: 2048, or 1024 when the
+// configuration declares that there is no SBR.
+func (d *Decoder) MaxFrames() int {
+	if d.config.SBRAbsent {
+		return frameSize
+	}
+	return 2 * frameSize
+}
 
-// Preroll is one access unit, whose second half overlaps the next one.
-func (d *Decoder) Preroll() core.Preroll { return core.Preroll{Packets: 1, Frames: frameSize} }
+// Preroll is one access unit, whose second half overlaps the next one, or three
+// with SBR, whose data and filters reach further back. Before the format is
+// settled it allows for SBR wherever the configuration makes it likely.
+func (d *Decoder) Preroll() core.Preroll {
+	sbr := d.sbr != nil
+	if !d.settled {
+		sbr = d.config.SBR || !d.config.SBRAbsent && d.config.SampleRate <= 24000
+	}
+	if sbr {
+		frames := 3 * frameSize
+		if !d.downsampled() {
+			frames *= 2
+		}
+		return core.Preroll{Packets: 3, Frames: frames}
+	}
+	return core.Preroll{Packets: 1, Frames: frameSize}
+}
 
 // Reset forgets earlier packets.
 func (d *Decoder) Reset() {
 	d.random = noiseSeed
 	for i := range d.ch {
 		d.silence(&d.ch[i])
+	}
+	if d.sbr != nil {
+		d.sbr.reset()
 	}
 }
 
@@ -96,16 +152,12 @@ func (d *Decoder) silence(c *channel) {
 	c.prevShape = 0
 }
 
-// Decode decodes one access unit into dst, which needs room for 1024 frames,
-// and returns the number of frames written. See oneaudio.Decoder for the
-// contract. After a damaged packet the next one starts from silence.
+// Decode decodes one access unit into dst and returns the number of frames
+// written: 1024, or 2048 with SBR. See oneaudio.Decoder for the contract. After
+// a damaged packet the next one starts from silence.
 func (d *Decoder) Decode(packet []byte, dst []float32) (frames int, err error) {
 	if len(packet) > d.limits.MaxPacketBytes {
 		return 0, core.Errorf(ErrLimit, core.AAC, -1, "packet of %d bytes", len(packet))
-	}
-	channels := d.config.Channels
-	if len(dst) < frameSize*channels {
-		return 0, io.ErrShortBuffer
 	}
 	if _, err := d.parse(packet); err != nil {
 		for i := range d.ch {
@@ -113,14 +165,73 @@ func (d *Decoder) Decode(packet []byte, dst []float32) (frames int, err error) {
 		}
 		return 0, err
 	}
+	if !d.settled {
+		d.probe()
+	}
+	frames, channels := frameSize, d.format.Channels
+	sbr := d.sbr != nil || !d.settled && d.probedSBR
+	if sbr && !d.downsampled() {
+		frames *= 2
+	}
+	if len(dst) < frames*channels {
+		return 0, io.ErrShortBuffer
+	}
+	if !d.settled {
+		d.settled = true
+		if sbr && d.sbr == nil {
+			d.sbr = newSBR(2*d.config.SampleRate, d.downsampled())
+		}
+	}
 	d.synthesize()
 	const scale = 1.0 / 32768
+	if d.sbr == nil {
+		for n := range channels {
+			for i, v := range d.ch[n].time {
+				dst[i*channels+n] = v * scale
+			}
+		}
+		return frames, nil
+	}
+	f := d.sbr.next()
+	f.present = false
+	if d.fills > 0 {
+		d.sbr.parser.parse(f, d.payload[:d.fillLen], d.sbr.rate, d.fillPair)
+	}
+	coreChannels := [2]*channel{&d.ch[0], &d.ch[1]}
+	d.sbr.process(coreChannels[:d.config.Channels], &d.output, channels)
 	for n := range channels {
-		for i, v := range d.ch[n].time {
+		for i, v := range d.output[n][:frames] {
 			dst[i*channels+n] = v * scale
 		}
 	}
-	return frameSize, nil
+	return frames, nil
+}
+
+// probe sets the format that the first block shows. It can be asked again, for
+// a block that did not fit the caller's buffer.
+func (d *Decoder) probe() {
+	c := &d.config
+	if !c.SBR && (c.SBRAbsent || d.fills == 0) {
+		d.probedSBR = false
+		d.setFormat(false, c.Channels)
+		return
+	}
+	channels := c.Channels
+	if channels == 1 && !c.PSAbsent {
+		// Only the payload tells whether there is parametric stereo, and only
+		// one that is read against a header can say there is none.
+		channels = 2
+		if !c.PS && d.fills > 0 {
+			var p sbrParser
+			var f sbrFrame
+			p.parse(&f, d.payload[:d.fillLen], 2*c.SampleRate, d.fillPair)
+			if f.ok && !f.hasPS {
+				channels = 1
+			}
+		}
+	}
+	d.probedSBR = true
+	d.setFormat(true, channels)
 }
 
 // synthesize turns the parsed block into the time samples of each channel.
