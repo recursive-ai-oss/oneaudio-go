@@ -184,7 +184,9 @@ func (s *sbrDecoder) process(core []*channel, out *[2][2 * frameSize]float32, ou
 			c.env.invf, c.env.coupling, c.env.ampRes = d.invf, d.coupling, d.ampRes
 			c.env.stopPos = d.grid.borders[d.grid.nEnv]
 		} else {
-			c.hf.history = [2][analysisBands]complex64{}
+			for j := range c.hf.history {
+				copy(c.hf.history[j][:], x[qmfSlots-2+j][:])
+			}
 		}
 		for n := range qmfSlots {
 			if parametric {

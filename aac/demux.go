@@ -145,7 +145,7 @@ func open(r io.ReadSeeker, start int64, o core.Options) (core.Demuxer, core.Deco
 // probe decodes the first blocks until one settles the output format, which
 // ADTS never declares, and goes back to the start.
 func (m *demuxer) probe() error {
-	if err := m.findParametric(); err != nil {
+	if err := m.lookAhead(); err != nil {
 		return err
 	}
 	buf := make([]float32, 2*m.dec.MaxFrames())
@@ -422,14 +422,12 @@ func (m *demuxer) Length() (int64, bool) {
 	return -1, false
 }
 
-// findParametric looks ahead for the first SBR data of a mono stream that can
-// be read, which says whether it has parametric stereo, and goes back to the
-// start. A decoder of single packets cannot look ahead.
-func (m *demuxer) findParametric() error {
+// lookAhead reads the first blocks for what one block may not show: whether
+// there is SBR data at all, and for a mono stream whether it has parametric
+// stereo, which takes a payload that can be read. It goes back to the start. A
+// decoder of single packets cannot look ahead.
+func (m *demuxer) lookAhead() error {
 	c := &m.dec.config
-	if c.Channels != 1 {
-		return nil
-	}
 	var parser sbrParser
 	var f sbrFrame
 	var p core.Packet
@@ -448,6 +446,10 @@ func (m *demuxer) findParametric() error {
 			return err
 		}
 		if m.dec.fills == 0 {
+			continue
+		}
+		c.SBR = true
+		if c.Channels != 1 {
 			break
 		}
 		parser.parse(&f, m.dec.payload[:m.dec.fillLen], 2*c.SampleRate, m.dec.fillPair)
