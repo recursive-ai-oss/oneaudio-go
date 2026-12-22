@@ -232,11 +232,22 @@ func (d *Demuxer) scan(from, to int64, use func(p *ogg.Page) bool) error {
 // as only a contrived one can make it.
 func (d *Demuxer) overBudget() bool { return d.read > 8*(d.size-d.first)+16<<20 }
 
+// checkStart applies RFC 7845 4.5 to the first page of a link on which packets
+// end: an Opus stream whose granule position there is smaller than what the
+// page holds, or on a last page smaller than the pre-skip, is invalid.
+func (d *Demuxer) checkStart(l *Link, p *ogg.Page, total int64) error {
+	if d.id != core.Opus || total == 0 || p.Granule >= total || p.EOS && p.Granule >= l.PreSkip {
+		return nil
+	}
+	return d.errorf(core.ErrFormat, p.Offset, "granule position %d is before the start of the stream", p.Granule)
+}
+
 // startGranule is the granule position of the link's first frame: that of the
 // first page on which packets end, less what they hold (RFC 7845 4.5).
 func (d *Demuxer) startGranule(l *link) (int64, error) {
 	asm := ogg.Assembler{MaxPacketBytes: d.opts.Limits.MaxPacketBytes}
 	var total, start int64
+	var invalid error
 	err := d.scan(l.data, d.size, func(p *ogg.Page) bool {
 		if p.BOS {
 			return false
@@ -259,9 +270,13 @@ func (d *Demuxer) startGranule(l *link) (int64, error) {
 		if p.Granule < 0 {
 			return true
 		}
+		invalid = d.checkStart(&l.Link, p, total)
 		start = max(0, min(p.Granule, maxGranule)-total)
 		return false
 	})
+	if err == nil {
+		err = invalid
+	}
 	return start, err
 }
 
@@ -348,6 +363,11 @@ func (d *Demuxer) buildIndex(l link) error {
 	for len(links) < maxLinks {
 		start, err := d.startGranule(&l)
 		if err != nil {
+			if len(links) > 0 && errors.Is(err, core.ErrFormat) {
+				// Reading reaches the link and reports it.
+				d.index, d.mixed = links, true
+				return nil
+			}
 			return err
 		}
 		end, err := d.linkEnd(&l)
@@ -446,8 +466,12 @@ func (d *Demuxer) Next(p *core.Packet) error {
 		page := &d.page
 		if page.BOS && !slices.Contains(d.cur.serials, page.Serial) {
 			if err := d.follow(page.Offset); err != nil {
-				// Damaged headers leave nothing to play either.
+				// Nothing can be played from here on. Damage is reported
+				// once, as a Demuxer must; anything else repeats.
 				d.done = err
+				if errors.Is(err, core.ErrFormat) {
+					d.done = io.EOF
+				}
 				return err
 			}
 			continue
@@ -459,7 +483,10 @@ func (d *Demuxer) Next(p *core.Packet) error {
 		if err != nil {
 			return err
 		}
-		d.collect()
+		if err := d.collect(); err != nil {
+			d.done = io.EOF
+			return err
+		}
 		// A damaged page is also a missing one: report it once.
 		reported := d.damaged
 		d.damaged = false
@@ -471,9 +498,10 @@ func (d *Demuxer) Next(p *core.Packet) error {
 
 // collect takes the packets that end on the current page and works out where
 // they belong.
-func (d *Demuxer) collect() {
+func (d *Demuxer) collect() error {
 	d.packets, d.frames, d.next = d.packets[:0], d.frames[:0], 0
 	total := int64(0)
+	bad := -1 // the first malformed packet, whose duration is unknown
 	for {
 		packet, ok := d.asm.Next()
 		if !ok {
@@ -482,7 +510,13 @@ func (d *Demuxer) collect() {
 		if len(packet) == 0 {
 			continue // an empty packet would ask for concealment
 		}
-		n := max(0, d.codec.Duration(packet))
+		n := d.codec.Duration(packet)
+		if n < 0 {
+			if bad < 0 {
+				bad = len(d.packets)
+			}
+			n = 0
+		}
 		d.packets = append(d.packets, packet)
 		d.frames = append(d.frames, n)
 		total += int64(n)
@@ -495,30 +529,41 @@ func (d *Demuxer) collect() {
 			d.granule, d.placed, d.prime = granule, true, false
 			d.packets, d.frames = d.packets[:0], d.frames[:0]
 		}
-		return
+		return nil
 	}
 	if len(d.packets) == 0 {
-		return
+		return nil
 	}
 	switch {
 	case granule < 0:
 	case !d.placed:
+		if err := d.checkStart(&d.cur.Link, &d.page, total); err != nil {
+			d.packets, d.frames = d.packets[:0], d.frames[:0]
+			return err
+		}
 		d.granule, d.placed = max(0, granule-total), true
 		if d.page.EOS && granule < total {
 			d.limit = granule
 		}
 	case granule > d.granule+total:
-		d.granule = granule - total // audio is missing
+		// Audio is missing: what the malformed packet held, if there is one,
+		// and otherwise what came before the page.
+		if bad >= 0 {
+			d.frames[bad] = int(min(granule-d.granule-total, 1<<30))
+		} else {
+			d.granule = granule - total
+		}
 	case d.page.EOS:
 		d.limit = granule // the end of the stream is trimmed
 	}
 	if !d.placed {
 		d.packets, d.frames = d.packets[:0], d.frames[:0]
-		return
+		return nil
 	}
 	if d.cur.start < 0 {
 		d.cur.start = d.granule
 	}
+	return nil
 }
 
 func (d *Demuxer) emit(p *core.Packet) {
