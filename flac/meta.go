@@ -102,9 +102,11 @@ func channelMask(b []byte) (mask uint32, found, valid bool) {
 }
 
 // layout is the speaker positions of the stream: the usual ones for the channel
-// count (RFC 9639 9.1.3) unless a tag names others, or none with a mask of 0.
+// count (RFC 9639 9.1.3) unless a tag names others (8.6.2). A tag may name
+// fewer speakers than there are channels, or none; one naming more, or unknown
+// ones, is ignored.
 func layout(channels int, mask uint32, found bool) core.ChannelLayout {
-	if found && (mask == 0 || mask < 1<<18 && bits.OnesCount32(mask) == channels) {
+	if found && mask < 1<<18 && bits.OnesCount32(mask) <= channels {
 		return core.ChannelLayout(mask)
 	}
 	return core.DefaultLayout(channels)
