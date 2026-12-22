@@ -44,9 +44,9 @@ func newSBR(rate int, down bool) *sbrDecoder {
 	return s
 }
 
-// reset forgets the signal. The parser keeps the last header, so that a seek
-// into a stream that sends it rarely does not lose the high band.
+// reset forgets the signal.
 func (s *sbrDecoder) reset() {
+	s.parser.seek()
 	s.state, s.lowest = sbrOff, analysisBands
 	s.bad, s.previousBad, s.stereo = false, false, false
 	for i := range s.ch {

@@ -5,6 +5,7 @@ import (
 	"io"
 	"math"
 	"math/rand/v2"
+	"slices"
 	"testing"
 
 	"recursiveai.org/go/oneaudio/internal/core"
@@ -427,4 +428,32 @@ func FuzzSBR(f *testing.F) {
 			}
 		}
 	})
+}
+
+// After Reset, a stream that began without an SBR header waits for one again,
+// as a linear decode of its beginning does; one that began with a header keeps
+// it.
+func TestHeaderAfterReset(t *testing.T) {
+	for _, leading := range []bool{false, true} {
+		d, err := NewDecoder(asc(3))
+		if err != nil {
+			t.Fatal(err)
+		}
+		buf := make([]float32, 2*2048)
+		decode := func(header bool) []float32 {
+			n, err := d.Decode(unit(sbrPayload(header, false)), buf)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return slices.Clone(buf[:n*d.Format().Channels])
+		}
+		first := decode(leading)
+		decode(true)
+		d.Reset()
+		// Both ways the unit without a header now sounds as the first one did:
+		// with the high band only if that had it.
+		if !slices.Equal(decode(false), first) {
+			t.Errorf("first unit with header %v: output differs from the start", leading)
+		}
+	}
 }

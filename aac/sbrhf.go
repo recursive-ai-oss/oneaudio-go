@@ -15,7 +15,6 @@ type hfState struct {
 	chirp   [maxNoiseBands]float32
 
 	harmonics  [maxBandsSBR]bool // sinusoids of the last frame, from the top band down
-	sine       int               // the phase of the sinusoids, 0 to 3
 	noise      int               // the position in the noise table
 	started    bool
 	transient0 bool // the last frame's transient is at this frame's first envelope
@@ -248,7 +247,9 @@ func (s *hfState) adjust(d *sbrData, t *bandTables, p *patching, h *sbrHeader, l
 			if i-start < smoothing {
 				ratio = smoothFilter[i-start]
 			}
-			s.apply(&s.x[i], kx, m, l, ratio, flat)
+			// Frames are a multiple of four slots, so the phase of the
+			// sinusoids follows from the slot, also after a seek.
+			s.apply(&s.x[i], i&3, kx, m, l, ratio, flat)
 		}
 		s.gain, s.level = l.gain, l.noise
 	}
@@ -298,7 +299,7 @@ func (l *levels) limit(p *patching, choice float32, flat bool) {
 }
 
 // apply scales one slot's high bands and adds the sinusoids and noise.
-func (s *hfState) apply(x *slot, kx, m int, l *levels, ratio float32, flat bool) {
+func (s *hfState) apply(x *slot, phase, kx, m int, l *levels, ratio float32, flat bool) {
 	odd := kx&1 != 0
 	for k := range m {
 		gain, level := l.gain[k], l.noise[k]
@@ -309,10 +310,10 @@ func (s *hfState) apply(x *slot, kx, m int, l *levels, ratio float32, flat bool)
 		v := x[kx+k] * complex(gain, 0)
 		s.noise = (s.noise + 1) % (len(randomNoise) / 2)
 		if sine := l.sine[k]; sine != 0 {
-			if odd != (k&1 != 0) && s.sine&1 != 0 {
+			if odd != (k&1 != 0) && phase&1 != 0 {
 				sine = -sine
 			}
-			switch s.sine {
+			switch phase {
 			case 0:
 				v += complex(sine, 0)
 			case 1:
@@ -327,5 +328,4 @@ func (s *hfState) apply(x *slot, kx, m int, l *levels, ratio float32, flat bool)
 		}
 		x[kx+k] = v
 	}
-	s.sine = (s.sine + 1) & 3
 }

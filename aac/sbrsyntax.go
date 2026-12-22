@@ -116,9 +116,21 @@ type sbrFrame struct {
 // sbrParser is what parsing carries from payload to payload.
 type sbrParser struct {
 	haveHeader bool
+	seen       bool // there has been a payload
+	leading    bool // and the first one had a header
 	header     sbrHeader
 	bands      bandTables
 	ps         psHeader
+}
+
+// seek readies the parser for payloads out of order. A stream that began with
+// a header keeps the last one, so that a seek into a stream that sends it
+// rarely does not lose the high band. A stream that began without one must
+// wait for one again, as a linear decode of its beginning does.
+func (p *sbrParser) seek() {
+	if !p.leading {
+		p.haveHeader = false
+	}
 }
 
 // parse reads the payload of a fill element, extension type included, into f.
@@ -130,7 +142,11 @@ func (p *sbrParser) parse(f *sbrFrame, payload []byte, rate int, pair bool) {
 	if r.read(4) == sbrExtensionCR {
 		r.skip(10) // the checksum is not verified
 	}
-	if r.bit() {
+	hasHeader := r.bit()
+	if !p.seen {
+		p.seen, p.leading = true, hasHeader
+	}
+	if hasHeader {
 		h := readSBRHeader(&r)
 		if !p.haveHeader || !h.sameBands(&p.header) {
 			if r.overrun() || !p.bands.build(&h, rate) {
