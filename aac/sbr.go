@@ -1,7 +1,8 @@
 package aac
 
-// The SBR tool as a whole: one frame of core output and the payload that
-// applies to it give one frame at twice the rate (TS 26.410).
+// The SBR tool as a whole: one frame of core output and the payload of its
+// block give one frame at twice the rate. TS 26.410 holds the data back by a
+// frame; the conformance streams of ISO/IEC 14496-26 apply it at once.
 
 const (
 	sbrOff        = iota // nothing decoded yet
@@ -21,10 +22,7 @@ type sbrDecoder struct {
 	rate   int  // of the SBR tool, twice the core's
 	down   bool // the output is at the core's rate
 	parser sbrParser
-	// The payload of each block applies to the next one: TS 26.410 delays the
-	// data by a frame.
-	frames  [2]sbrFrame
-	pending int
+	frame  sbrFrame // the payload of the block in work
 
 	state            int
 	header           sbrHeader
@@ -49,7 +47,6 @@ func newSBR(rate int, down bool) *sbrDecoder {
 // reset forgets the signal. The parser keeps the last header, so that a seek
 // into a stream that sends it rarely does not lose the high band.
 func (s *sbrDecoder) reset() {
-	s.frames[0].present, s.frames[1].present = false, false
 	s.state, s.lowest = sbrOff, analysisBands
 	s.bad, s.previousBad, s.stereo = false, false, false
 	for i := range s.ch {
@@ -57,9 +54,6 @@ func (s *sbrDecoder) reset() {
 	}
 	s.ps.reset()
 }
-
-// next is the frame to parse the current block's payload into.
-func (s *sbrDecoder) next() *sbrFrame { return &s.frames[s.pending^1] }
 
 // restart adopts the frequency tables of a frame.
 func (s *sbrDecoder) restart(f *sbrFrame) {
@@ -86,7 +80,7 @@ func (s *sbrDecoder) restart(f *sbrFrame) {
 
 func (s *sbrDecoder) upsample() { s.state, s.lowest = sbrUpsampling, analysisBands }
 
-// prepare takes in the header of the pending frame and decodes its values.
+// prepare takes in the header of the block's frame and decodes its values.
 func (s *sbrDecoder) prepare(f *sbrFrame, channels int) {
 	if !f.present {
 		if s.state == sbrRunning {
@@ -154,7 +148,7 @@ func (s *sbrDecoder) synthesise(c *sbrChannel, out []float32, n int, in *slot) {
 // process makes 2048 samples per channel from 1024 of each core channel.
 // outputs is 2 for a mono core with stereo output.
 func (s *sbrDecoder) process(core []*channel, out *[2][2 * frameSize]float32, outputs int) {
-	f := &s.frames[s.pending]
+	f := &s.frame
 	channels := len(core)
 	s.prepare(f, channels)
 
@@ -204,5 +198,4 @@ func (s *sbrDecoder) process(core []*channel, out *[2][2 * frameSize]float32, ou
 	if outputs == 2 && channels == 1 && !parametric {
 		out[1] = out[0]
 	}
-	s.pending ^= 1
 }

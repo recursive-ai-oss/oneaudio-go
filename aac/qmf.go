@@ -34,6 +34,15 @@ var (
 		return t
 	}()
 
+	// TS 26.410 turns the subbands before the smaller synthesis bank.
+	halfRotation = func() (t [synthesisBands / 2]complex64) {
+		for k := range t {
+			s, c := math.Sincos(-math.Pi / 128 * (float64(k) + 0.5))
+			t[k] = complex(float32(c), float32(s))
+		}
+		return t
+	}()
+
 	analysisWindow = func() (w [320]float32) {
 		for i := range w {
 			w[i] = float32(qmfWindow[2*i])
@@ -137,8 +146,9 @@ func (q *synthesisBank) synthesise(out []float32, in *slot, s *qmfScratch) {
 // whose output keeps the core's rate (4.6.18.4.3).
 func (q *synthesisBank) synthesiseHalf(out []float32, in *slot, s *qmfScratch) {
 	for k := range synthesisBands / 2 {
-		s.a[k] = real(in[k])
-		s.b[31-k] = imag(in[k])
+		v := in[k] * halfRotation[k]
+		s.a[k] = real(v)
+		s.b[31-k] = imag(v)
 	}
 	halfDCT.Transform(s.a[:], s.a[:], s.work[:])
 	halfDCT.Transform(s.b[:], s.b[:], s.work[:])

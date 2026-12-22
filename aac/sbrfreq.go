@@ -54,9 +54,16 @@ func startBand(rate, index int) int {
 	case 48000:
 		return startBands48[index]
 	}
-	// TS 26.410 has no rows for the higher output rates.
-	if rate > 48000 && index == highRateStartIndex {
-		return highRateStartBand(rate)
+	// TS 26.410 has no rows for the higher output rates. These are the values
+	// with which the conformance streams of ISO/IEC 14496-26, which all use
+	// one start frequency index, decode to their reference output.
+	if index == highRateStartIndex {
+		switch rate {
+		case 64000:
+			return 16
+		case 88200, 96000:
+			return 14
+		}
 	}
 	return 0
 }
@@ -74,6 +81,10 @@ func highestStop(rate int) int {
 		return 23
 	case 48000:
 		return 21
+	case 64000, 88200, 96000:
+		// The band of 10 kHz, as the conformance streams confirm; the rows
+		// above are that of 6 or 8 kHz.
+		return (1280000 + rate/2) / rate
 	}
 	return 0
 }
@@ -398,9 +409,9 @@ func (p *patching) limiterBands(t *bandTables, choice int) bool {
 	return true
 }
 
-// TS 26.410 has no tables for output rates above 48 kHz.
+// The only start frequency index known above 48 kHz.
 const highRateStartIndex = 9
 
-func highRateStartBand(int) int { return 0 }
-
+// highRateGoalBand is the band of 16 kHz, where the patches aim above 48 kHz,
+// as the rows of TS 26.410 for 44.1 and 48 kHz do.
 func highRateGoalBand(rate int) int { return (4096000 + rate) / (2 * rate) }

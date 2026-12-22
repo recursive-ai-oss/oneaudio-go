@@ -17,8 +17,6 @@ import (
 // stream with SBR whose first packet does not yet show whether it has
 // parametric stereo comes out as two equal channels until it does.
 //
-// As in TS 26.410, a packet's SBR data applies to the next packet's audio.
-//
 // Output is the same on every run. Noise (perceptual noise substitution and
 // SBR's noise floor) is drawn from generators that Reset restarts, so noise
 // decoded after a seek differs in its samples, though not in its energy, from a
@@ -192,7 +190,7 @@ func (d *Decoder) Decode(packet []byte, dst []float32) (frames int, err error) {
 		}
 		return frames, nil
 	}
-	f := d.sbr.next()
+	f := &d.sbr.frame
 	f.present = false
 	if d.fills > 0 {
 		d.sbr.parser.parse(f, d.payload[:d.fillLen], d.sbr.rate, d.fillPair)
