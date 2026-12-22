@@ -474,6 +474,7 @@ func (d *Demuxer) Next(p *core.Packet) error {
 func (d *Demuxer) collect() {
 	d.packets, d.frames, d.next = d.packets[:0], d.frames[:0], 0
 	total := int64(0)
+	bad := -1 // the first malformed packet, whose duration is unknown
 	for {
 		packet, ok := d.asm.Next()
 		if !ok {
@@ -482,7 +483,13 @@ func (d *Demuxer) collect() {
 		if len(packet) == 0 {
 			continue // an empty packet would ask for concealment
 		}
-		n := max(0, d.codec.Duration(packet))
+		n := d.codec.Duration(packet)
+		if n < 0 {
+			if bad < 0 {
+				bad = len(d.packets)
+			}
+			n = 0
+		}
 		d.packets = append(d.packets, packet)
 		d.frames = append(d.frames, n)
 		total += int64(n)
@@ -508,7 +515,13 @@ func (d *Demuxer) collect() {
 			d.limit = granule
 		}
 	case granule > d.granule+total:
-		d.granule = granule - total // audio is missing
+		// Audio is missing: what the malformed packet held, if there is one,
+		// and otherwise what came before the page.
+		if bad >= 0 {
+			d.frames[bad] = int(min(granule-d.granule-total, 1<<30))
+		} else {
+			d.granule = granule - total
+		}
 	case d.page.EOS:
 		d.limit = granule // the end of the stream is trimmed
 	}

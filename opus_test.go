@@ -383,3 +383,33 @@ func FuzzOpenOggOpus(f *testing.F) {
 		}
 	})
 }
+
+// A malformed packet in the middle of a page costs its own place on the
+// timeline, not that of the packets before it on the same page.
+func TestOggOpusMalformedPacket(t *testing.T) {
+	packets := opusPackets(t)
+	good := linear(t, packets[:10])
+	packets[10] = []byte{packets[10][0]&0xfc | 1, 1, 2, 3} // code 1 with an odd length
+	file := opusFile{perPage: 4}
+	// opusFile counts 960 frames for every packet, the malformed one included.
+	b := file.bytes(packets)
+	s := openBytes(t, b)
+	checkLen(t, s, 960*len(packets), true)
+	got, err := readAll(s)
+	if err != nil || len(got) != 2*960*len(packets) {
+		t.Fatalf("%d samples, %v", len(got), err)
+	}
+	if !slices.Equal(got[:len(good)], good) {
+		t.Fatal("the audio before the malformed packet changed")
+	}
+	if !slices.Equal(got[len(good):len(good)+2*960], make([]float32, 2*960)) {
+		t.Fatal("no silence in the malformed packet's place")
+	}
+	if places, frames := s.Skipped(); places != 1 || frames != 960 {
+		t.Fatalf("skipped %d places, %d frames", places, frames)
+	}
+	got, err = readAll(openBytes(t, b, oneaudio.Strict()))
+	if !errors.Is(err, oneaudio.ErrFormat) || !slices.Equal(got, good) {
+		t.Fatalf("strict: %d samples, %v", len(got), err)
+	}
+}
