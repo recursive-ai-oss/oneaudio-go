@@ -148,7 +148,10 @@ func noise(x []float32, e int, state *uint32) {
 	s := *state
 	energy := 0.0
 	for i := range x {
-		s = s*1664525 + 1013904223
+		// Marsaglia's 32-bit xorshift ("Xorshift RNGs", 2003).
+		s ^= s << 13
+		s ^= s >> 17
+		s ^= s << 5
 		v := float32(int32(s) >> 8)
 		x[i] = v
 		energy += float64(v) * float64(v)
