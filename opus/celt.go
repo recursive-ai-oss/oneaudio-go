@@ -89,6 +89,13 @@ func comb(y []float32, buf []float32, at, t0, t1, n int, g0, g1 float32, tap0, t
 	g00, g01, g02 := g0*combGains[tap0][0], g0*combGains[tap0][1], g0*combGains[tap0][2]
 	g10, g11, g12 := g1*combGains[tap1][0], g1*combGains[tap1][1], g1*combGains[tap1][2]
 	y = y[:n]
+	if g0 == 0 && g1 == 0 {
+		// No post-filter, as in most frames of many streams.
+		if in := buf[at:][:n]; n > 0 && &y[0] != &in[0] {
+			copy(y, in)
+		}
+		return
+	}
 	overlap = min(overlap, n)
 	for i := range overlap {
 		p := at + i
@@ -181,7 +188,7 @@ func (s *celtDecoder) amplitudes(amp *bandEnergy, e *bandEnergy, channels int) {
 			var v float32
 			if i >= s.start && i < s.end {
 				lg := min(32, e[i+c*celtBands]+celtMeans[i])
-				v = float32(math.Exp2(float64(lg)))
+				v = float32(exp2(float64(lg)))
 			}
 			amp[i+c*celtBands] = v
 		}
@@ -685,4 +692,24 @@ func (s *celtDecoder) antiCollapse(masks *[2 * celtBands]uint8, pulses *bandInts
 			}
 		}
 	}
+}
+
+// exp2Table holds 2^(i/64).
+var exp2Table = func() (t [64]float64) {
+	for i := range t {
+		t[i] = math.Exp2(float64(i) / 64)
+	}
+	return t
+}()
+
+// exp2 is math.Exp2 for x of at most 32, to about 1e-13, which is far finer
+// than the float32 it becomes: a table for the multiples of 1/64 and a short
+// series for the rest.
+func exp2(x float64) float64 {
+	// Below this the float32 is zero.
+	x = max(x, -200)
+	n := int(x*64+16384.5) - 16384 // the nearest multiple
+	r := (x - float64(n)*(1.0/64)) * math.Ln2
+	p := 1 + r*(1+r*(1.0/2+r*(1.0/6+r*(1.0/24))))
+	return math.Float64frombits(math.Float64bits(exp2Table[n&63])+uint64(n>>6)<<52) * p
 }

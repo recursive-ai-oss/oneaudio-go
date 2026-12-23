@@ -287,3 +287,13 @@ func FuzzHead(f *testing.F) {
 		}
 	})
 }
+
+// The fast exponential must give the float32 that math.Exp2 does.
+func TestExp2(t *testing.T) {
+	for i := range 200_000 {
+		x := float64(float32(-160 + float64(i)*(192.0/200_000)))
+		if a, b := float32(exp2(x)), float32(math.Exp2(x)); a != b {
+			t.Fatalf("exp2(%v) = %v, want %v", x, a, b)
+		}
+	}
+}
