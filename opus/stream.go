@@ -13,7 +13,8 @@ const (
 
 // streamDecoder decodes to one or two channels.
 type streamDecoder struct {
-	index    int // of the stream within the packet
+	index    int  // of the stream within the packet
+	dirty    bool // silk and celt hold history, to be cleared by reset
 	channels int
 	silk     silkDecoder
 	celt     celtDecoder
@@ -36,11 +37,16 @@ func (s *streamDecoder) init(channels int) {
 	s.reset()
 }
 
+// reset forgets the stream so far. It costs little when nothing has been
+// decoded since the last time, which keeps a chain of empty links cheap.
 func (s *streamDecoder) reset() {
-	s.silk.reset()
-	s.silk.outChannels, s.silk.inChannels = 0, 0
 	s.celt.streamChannels, s.celt.start, s.celt.end = s.channels, 0, celtBands
-	s.celt.reset()
+	if s.dirty {
+		s.silk.reset()
+		s.silk.outChannels, s.silk.inChannels = 0, 0
+		s.celt.reset()
+		s.dirty = false
+	}
 	s.toc = toc{samples: ms20, channels: s.channels}
 	s.prevMode, s.prevRedundancy = 0, false
 	s.silkParams = silkParams{outChannels: s.channels, channels: s.channels, fsKHz: 16}
@@ -60,6 +66,7 @@ func (s *streamDecoder) fade(out, a, b []float32) {
 // decode decodes one Opus frame, or conceals size samples when data holds no
 // frame, into pcm. It returns the number of samples per channel.
 func (s *streamDecoder) decode(data []byte, pcm []float32, size int) int {
+	s.dirty = true
 	ch := s.channels
 	if len(data) <= 1 {
 		if data != nil {

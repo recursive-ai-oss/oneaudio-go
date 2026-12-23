@@ -17,6 +17,9 @@ type Decoder struct {
 
 	// streams holds a decoder for each stream that some channel maps to.
 	streams []*streamDecoder
+	// spare holds every stream decoder made so far, for configure to use
+	// again.
+	spare []*streamDecoder
 	// For output channel i, in WAVE order: its stream, or -1 for silence,
 	// and the channel within it.
 	source [8]struct{ stream, channel int }
@@ -71,7 +74,11 @@ func (d *Decoder) configure(h Head) error {
 			if (at+1)*streamBytes > d.limits.MaxDecoderBytes {
 				return core.Errorf(core.ErrLimit, core.Opus, -1, "decoder needs more than %d bytes", d.limits.MaxDecoderBytes)
 			}
-			s := &streamDecoder{index: n}
+			if at == len(d.spare) {
+				d.spare = append(d.spare, &streamDecoder{dirty: true})
+			}
+			s := d.spare[at]
+			s.index = n
 			s.init(channels)
 			streams = append(streams, s)
 		}
