@@ -682,10 +682,10 @@ func (s *celtDecoder) allBands(d *rangeDecoder, a *allocation, tfRes *bandInts,
 			out, out2 = norm[first:first+size], norm2[first:first+size]
 		}
 		if dual {
-			xm = q.quant(x, nil, b/2, blocks, low, lm, out, 0, 1, s.scratch[:], xm)
-			ym = q.quant(y, nil, b/2, blocks, low2, lm, out2, 0, 1, s.scratch[:], ym)
+			xm = q.quant(x, nil, b/2, blocks, low, lm, out, 1, s.scratch[:], xm)
+			ym = q.quant(y, nil, b/2, blocks, low2, lm, out2, 1, s.scratch[:], ym)
 		} else {
-			xm = q.quant(x, y, b, blocks, low, lm, out, 0, 1, s.scratch[:], xm|ym)
+			xm = q.quant(x, y, b, blocks, low, lm, out, 1, s.scratch[:], xm|ym)
 			ym = xm
 		}
 		masks[i*channels] = uint8(xm)
