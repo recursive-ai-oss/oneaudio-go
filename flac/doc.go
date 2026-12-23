@@ -1,5 +1,5 @@
 // Package flac decodes FLAC (RFC 9639): 4 to 32 bits per sample and 1 to 8
-// channels, from native FLAC files and from packets.
+// channels, from native FLAC files, Ogg FLAC files and packets.
 //
 // Open reads a file and gives its samples as float32 or as integers. A float32
 // holds 24 bits exactly; for deeper sources use the integer methods, ReadInt

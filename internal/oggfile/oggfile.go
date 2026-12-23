@@ -27,9 +27,22 @@ type Codec interface {
 	Duration(packet []byte) int
 }
 
+// headerEnder is a Codec whose Headers returns a negative number for a stream
+// that does not say how many there are. LastHeader says whether a header packet
+// after the first is the last.
+type headerEnder interface{ LastHeader(packet []byte) bool }
+
+// restarter is a Codec whose Duration depends on the packets before. Restart
+// says that those asked about next are the packets of l, from any point of it.
+type restarter interface{ Restart(l Link) }
+
 // Link is what the headers of one link say.
 type Link struct {
 	Channels int
+	// Rate is the sample rate, where links of a chain may differ in it.
+	Rate int
+	// Bits is the sample size of lossless audio, where links may differ in it.
+	Bits int
 	// PreSkip is the number of frames to drop from the start of the link.
 	PreSkip int64
 	// Setup is the codec's own.
@@ -39,7 +52,7 @@ type Link struct {
 const (
 	maxStreams  = 64   // logical streams that may be multiplexed
 	maxLinks    = 1024 // links of a chain that are indexed
-	maxHeaders  = 64
+	maxHeaders  = 1 << 16
 	maxGranule  = 1 << 60
 	probeWindow = 64 << 10
 )
@@ -132,7 +145,7 @@ func (d *Demuxer) readLink(off int64) (link, error) {
 	}
 	asm := ogg.Assembler{MaxPacketBytes: d.opts.Limits.MaxHeaderBytes}
 	var headers [][]byte
-	want, total := 0, 0
+	want, total, complete := 0, 0, false
 	for {
 		if err := d.pages.Next(&d.page); err != nil {
 			if err == io.EOF {
@@ -177,7 +190,7 @@ func (d *Demuxer) readLink(off int64) (link, error) {
 		if lost {
 			return l, d.errorf(core.ErrFormat, p.Offset, "a header page is missing")
 		}
-		for len(headers) < want {
+		for !complete {
 			packet, ok := asm.Next()
 			if !ok {
 				break
@@ -186,8 +199,15 @@ func (d *Demuxer) readLink(off int64) (link, error) {
 				return l, d.errorf(core.ErrLimit, p.Offset, "headers of more than %d bytes", d.opts.Limits.MaxHeaderBytes)
 			}
 			headers = append(headers, slices.Clone(packet))
+			complete = len(headers) == want
+			if e, ok := d.codec.(headerEnder); ok && want < 0 && len(headers) > 1 {
+				complete = e.LastHeader(packet)
+			}
+			if len(headers) > maxHeaders {
+				return l, d.errorf(core.ErrFormat, p.Offset, "more than %d header packets", maxHeaders)
+			}
 		}
-		if len(headers) == want {
+		if complete {
 			break
 		}
 	}
@@ -242,12 +262,19 @@ func (d *Demuxer) checkStart(l *Link, p *ogg.Page, total int64) error {
 	return d.errorf(core.ErrFormat, p.Offset, "granule position %d is before the start of the stream", p.Granule)
 }
 
+func (d *Demuxer) restart(l Link) {
+	if r, ok := d.codec.(restarter); ok {
+		r.Restart(l)
+	}
+}
+
 // startGranule is the granule position of the link's first frame: that of the
 // first page on which packets end, less what they hold (RFC 7845 4.5).
 func (d *Demuxer) startGranule(l *link) (int64, error) {
 	asm := ogg.Assembler{MaxPacketBytes: d.opts.Limits.MaxPacketBytes}
 	var total, start int64
 	var invalid error
+	d.restart(l.Link)
 	err := d.scan(l.data, d.size, func(p *ogg.Page) bool {
 		if p.BOS {
 			return false
@@ -398,7 +425,7 @@ func (d *Demuxer) buildIndex(l link) error {
 			}
 			return err
 		}
-		if next.Channels != links[0].Channels {
+		if next.Channels != links[0].Channels || next.Rate != links[0].Rate || next.Bits != links[0].Bits {
 			d.index, d.mixed = links, true
 			return nil
 		}
@@ -416,6 +443,7 @@ func (d *Demuxer) enter(number int, l link, off int64) error {
 	d.packets, d.frames, d.next = d.packets[:0], d.frames[:0], 0
 	d.placed, d.prime, d.done, d.damaged = false, false, nil, false
 	d.limit = maxGranule
+	d.restart(l.Link)
 	return d.reposition(off)
 }
 
@@ -439,6 +467,12 @@ func (d *Demuxer) follow(off int64) error {
 	}
 	if l.Channels != d.cur.Channels {
 		return d.errorf(errors.ErrUnsupported, off, "a chained link has %d channels after %d", l.Channels, d.cur.Channels)
+	}
+	if l.Bits != d.cur.Bits {
+		return d.errorf(errors.ErrUnsupported, off, "a chained link has %d bits per sample after %d", l.Bits, d.cur.Bits)
+	}
+	if l.Rate != d.cur.Rate {
+		return d.errorf(errors.ErrUnsupported, off, "a chained link is at %d Hz after %d", l.Rate, d.cur.Rate)
 	}
 	if err := d.codec.Activate(l.Link); err != nil {
 		return err
@@ -542,8 +576,13 @@ func (d *Demuxer) collect() error {
 			return err
 		}
 		d.granule, d.placed = max(0, granule-total), true
-		if d.page.EOS && granule < total {
+		switch {
+		case d.page.EOS && granule < total:
 			d.limit = granule
+		case d.id == core.Vorbis:
+			// A first granule position short of what the page holds drops
+			// that much from the start (Vorbis I A.2).
+			d.granule = granule - total
 		}
 	case granule > d.granule+total:
 		// Audio is missing: what the malformed packet held, if there is one,
@@ -561,7 +600,7 @@ func (d *Demuxer) collect() error {
 		return nil
 	}
 	if d.cur.start < 0 {
-		d.cur.start = d.granule
+		d.cur.start = max(0, d.granule)
 	}
 	return nil
 }

@@ -5,15 +5,25 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"time"
 
 	"recursiveai.org/go/oneaudio/internal/core"
 )
 
-// Reader reads the audio of a FLAC file, as float32 or as integers. It is for
+// source finds the frames of a file: a demuxer, or the Ogg reader.
+type source interface {
+	Next(p *core.Packet) error
+	SeekTo(pos int64) error
+	Length() (frames int64, exact bool)
+}
+
+// Reader reads the audio of a FLAC or Ogg FLAC file, as float32 or as integers. It is for
 // one goroutine at a time.
 type Reader struct {
-	m      *demuxer
+	src    source
+	dec    *Decoder
+	info   StreamInfo
 	strict bool
 	pkt    core.Packet
 
@@ -37,6 +47,11 @@ var errClosed = fmt.Errorf("oneaudio: flac: %w", fs.ErrClosed)
 // which any ID3v2 tags are skipped, and runs to its end; the Reader owns r's
 // position until Close.
 //
+// Ogg FLAC (RFC 9639 10.1) is read too. Its chained links play one after
+// another while they have the channel count, sample rate and bit depth of the
+// first; at one that differs reading ends with an error wrapping
+// errors.ErrUnsupported.
+//
 // A stream without the "fLaC" marker and metadata is read from its first whole
 // frame, taking the format from it; its length is then unknown.
 func Open(r io.ReadSeeker, opts ...Option) (*Reader, error) {
@@ -49,23 +64,50 @@ func Open(r io.ReadSeeker, opts ...Option) (*Reader, error) {
 	if err != nil {
 		return nil, fmt.Errorf("oneaudio: flac: %w", err)
 	}
-	m, err := newDemuxer(r, start, o)
-	if err != nil {
+	rd := &Reader{strict: o.Strict}
+	if err := rd.open(r, base, start, o); err != nil {
 		var bad *core.Error
 		if errors.As(err, &bad) {
-			if bad.Offset >= base {
-				bad.Offset -= base
-			}
 			return nil, err
 		}
 		return nil, fmt.Errorf("oneaudio: flac: %w", err)
 	}
-	m.base = base
-	rd := &Reader{m: m, strict: o.Strict}
-	frames := o.Limits.MaxSilence.Seconds() * float64(m.dec.info.SampleRate)
+	rd.info = rd.dec.info
+	frames := o.Limits.MaxSilence.Seconds() * float64(rd.info.SampleRate)
 	rd.maxSilence = int64(min(frames, 1<<62))
 	rd.silence = rd.maxSilence
 	return rd, nil
+}
+
+// open finds the frames of the input that starts at base in r, its audio at
+// start. Error offsets count from base.
+func (rd *Reader) open(r io.ReadSeeker, base, start int64, o core.Options) error {
+	ogg, err := isOgg(r, start)
+	if err != nil {
+		return err
+	}
+	if ogg {
+		if base != 0 {
+			r = &offsetReader{r, base}
+		}
+		demux, dec, err := openOgg(r, start-base, o)
+		if err != nil {
+			return err
+		}
+		rd.src, rd.dec = demux, dec
+		return nil
+	}
+	m, err := newDemuxer(r, start, o)
+	if err != nil {
+		var bad *core.Error
+		if errors.As(err, &bad) && bad.Offset >= base {
+			bad.Offset -= base
+		}
+		return err
+	}
+	m.base = base
+	rd.src, rd.dec = m, m.dec
+	return nil
 }
 
 // skipID3 leaves r after the ID3v2 tags at off and returns that offset.
@@ -91,23 +133,23 @@ func skipID3(r io.ReadSeeker, off int64) (int64, error) {
 
 // StreamInfo returns the STREAMINFO block. For a stream without one it holds
 // the format and the widest block sizes.
-func (r *Reader) StreamInfo() StreamInfo { return r.m.dec.info }
+func (r *Reader) StreamInfo() StreamInfo { return r.info }
 
 // Format is the format of the samples.
-func (r *Reader) Format() core.Format { return r.m.dec.format }
+func (r *Reader) Format() core.Format { return r.dec.format }
 
 // Len is the length in frames, or -1 if unknown. exact reports that it is the
 // file's own count. A damaged or truncated file may end before it, and should a
 // file turn out to hold more, the length becomes unknown.
-func (r *Reader) Len() (frames int64, exact bool) { return r.m.Length() }
+func (r *Reader) Len() (frames int64, exact bool) { return r.src.Length() }
 
 // next returns up to want frames: their samples, or nil for silence. It returns
 // 0 frames once r.err is set.
 func (r *Reader) next(want int) ([]int32, int) {
-	ch := r.m.dec.channels
+	ch := r.dec.channels
 	for r.err == nil {
 		room := int64(want)
-		if length, exact := r.m.Length(); exact {
+		if length, exact := r.src.Length(); exact {
 			if r.pos >= length {
 				r.err = io.EOF
 				break
@@ -122,7 +164,7 @@ func (r *Reader) next(want int) ([]int32, int) {
 			return nil, k
 		case r.off < r.end:
 			k := min(int(room), r.end-r.off)
-			src := r.m.dec.out[r.off*ch : (r.off+k)*ch]
+			src := r.dec.out[r.off*ch : (r.off+k)*ch]
 			r.off += k
 			r.pos += int64(k)
 			return src, k
@@ -136,7 +178,7 @@ func (r *Reader) next(want int) ([]int32, int) {
 // setting err.
 func (r *Reader) fill() {
 	r.off, r.end = 0, 0
-	if err := r.m.Next(&r.pkt); err != nil {
+	if err := r.src.Next(&r.pkt); err != nil {
 		switch {
 		case err == io.EOF:
 			if r.report() {
@@ -152,21 +194,37 @@ func (r *Reader) fill() {
 		}
 		return
 	}
-	start, frames := r.pkt.Pos, r.pkt.Frames
+	start, skip, frames := r.pkt.Pos, r.pkt.Skip, r.pkt.Frames
 	if start+int64(frames) <= r.pos {
 		// Before a seek target, where damage does not matter either.
 		r.pending, r.pendingNum = nil, 0
 		return
 	}
+	// The demuxer of a FLAC file has decoded the frame already; the packets
+	// of an Ogg file are decoded here.
+	n, err := r.dec.packet(r.pkt.Data, math.MaxInt)
+	if err != nil {
+		if errors.Is(err, core.ErrFormat) {
+			// The next frame's position shows how much is missing.
+			if r.pending == nil {
+				r.pending = err
+			}
+			r.pendingNum++
+		} else {
+			r.err = err
+		}
+		return
+	}
+	frames = max(0, min(frames, n-skip))
 	reported := r.pending != nil
 	if !r.report() {
 		return
 	}
 	if start < r.pos {
-		r.off, r.end = int(r.pos-start), frames
+		r.off, r.end = skip+int(r.pos-start), skip+frames
 		return
 	}
-	r.end = frames
+	r.off, r.end = skip, skip+frames
 	missing := start - r.pos
 	switch {
 	case missing == 0:
@@ -174,7 +232,7 @@ func (r *Reader) fill() {
 	case r.strict:
 		r.err = core.Errorf(core.ErrFormat, core.FLAC, -1, "%d frames missing", missing)
 	case missing > r.silence:
-		rate := float64(r.m.dec.info.SampleRate)
+		rate := float64(r.dec.info.SampleRate)
 		r.err = core.Errorf(core.ErrLimit, core.FLAC, -1,
 			"more than %v of audio missing", time.Duration(float64(r.maxSilence)/rate*float64(time.Second)))
 	default:
@@ -186,7 +244,7 @@ func (r *Reader) fill() {
 		r.skippedFrames += missing
 		return
 	}
-	r.end = 0
+	r.off, r.end = 0, 0
 }
 
 // report accounts for pending damage. It returns false if reading must stop.
@@ -211,10 +269,10 @@ func (r *Reader) room(n int) (int, error) {
 	if r.closed {
 		return 0, errClosed
 	}
-	if n < r.m.dec.channels {
+	if n < r.dec.channels {
 		return 0, io.ErrShortBuffer
 	}
-	return n / r.m.dec.channels, nil
+	return n / r.dec.channels, nil
 }
 
 // ReadInt fills dst with whole interleaved frames of integer samples, sign
@@ -229,7 +287,7 @@ func (r *Reader) ReadInt(dst []int32) (frames int, err error) {
 	if err != nil {
 		return 0, err
 	}
-	ch := r.m.dec.channels
+	ch := r.dec.channels
 	for frames < want {
 		src, n := r.next(want - frames)
 		if n == 0 {
@@ -255,7 +313,7 @@ func (r *Reader) Read(dst []float32) (frames int, err error) {
 	if err != nil {
 		return 0, err
 	}
-	ch := r.m.dec.channels
+	ch := r.dec.channels
 	for frames < want {
 		src, n := r.next(want - frames)
 		if n == 0 {
@@ -264,7 +322,7 @@ func (r *Reader) Read(dst []float32) (frames int, err error) {
 		if src == nil {
 			clear(dst[frames*ch : (frames+n)*ch])
 		} else {
-			toFloat(dst[frames*ch:], src, r.m.dec.scale)
+			toFloat(dst[frames*ch:], src, r.dec.scale)
 		}
 		frames += n
 	}
@@ -285,7 +343,7 @@ func (r *Reader) SeekFrame(frame int64) error {
 	if frame < 0 {
 		return fmt.Errorf("oneaudio: flac: seek to negative frame %d", frame)
 	}
-	err := r.m.SeekTo(frame)
+	err := r.src.SeekTo(frame)
 	r.pos, r.gap, r.off, r.end = frame, 0, 0, 0
 	r.pending, r.pendingNum = nil, 0
 	r.silence = r.maxSilence
