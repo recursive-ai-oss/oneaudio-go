@@ -60,49 +60,101 @@ func (r *resampler) run(out, in []int16) {
 // to another of the twelve phases, so the phases repeat.
 
 func interpolate8(out, buf []int16) {
-	c0, c4, c8 := &resamplerTaps[0], &resamplerTaps[4], &resamplerTaps[8]
-	for i := 0; len(out) >= 3; i += 1 {
-		p := (*[8]int16)(buf[i:])
-		p0, p1, p2, p3, p4, p5, p6, p7 := int32(p[0]), int32(p[1]), int32(p[2]), int32(p[3]), int32(p[4]), int32(p[5]), int32(p[6]), int32(p[7])
-		v0 := p0*c0[0] + p1*c0[1] + p2*c0[2] + p3*c0[3] + p4*c0[4] + p5*c0[5] + p6*c0[6] + p7*c0[7]
-		v1 := p0*c4[0] + p1*c4[1] + p2*c4[2] + p3*c4[3] + p4*c4[4] + p5*c4[5] + p6*c4[6] + p7*c4[7]
-		v2 := p0*c8[0] + p1*c8[1] + p2*c8[2] + p3*c8[3] + p4*c8[4] + p5*c8[5] + p6*c8[6] + p7*c8[7]
+	k0, k4, k8 := &resamplerPairs[0], &resamplerPairs[4], &resamplerPairs[8]
+	q0 := pair(buf[0], buf[1])
+	q1 := pair(buf[1], buf[2])
+	q2 := pair(buf[2], buf[3])
+	q3 := pair(buf[3], buf[4])
+	q4 := pair(buf[4], buf[5])
+	q5 := pair(buf[5], buf[6])
+	buf = buf[7:]
+	for len(out) >= 3 && len(buf) >= 1 {
+		next := (*[1]int16)(buf)
+		q6 := pair(int16(q5), next[0])
+		v0 := q0*k0[0] + q2*k0[1] + q4*k0[2] + q6*k0[3]
+		v1 := q0*k4[0] + q2*k4[1] + q4*k4[2] + q6*k4[3]
+		v2 := q0*k8[0] + q2*k8[1] + q4*k8[2] + q6*k8[3]
 		o := (*[3]int16)(out)
-		o[0] = sat16(rshiftRound(v0, 15))
-		o[1] = sat16(rshiftRound(v1, 15))
-		o[2] = sat16(rshiftRound(v2, 15))
+		o[0] = fromPairs(v0)
+		o[1] = fromPairs(v1)
+		o[2] = fromPairs(v2)
+		q0, q1, q2, q3, q4, q5 = q1, q2, q3, q4, q5, q6
+		buf = buf[1:]
 		out = out[3:]
 	}
 }
 
 func interpolate12(out, buf []int16) {
-	c0, c6 := &resamplerTaps[0], &resamplerTaps[6]
-	for i := 0; len(out) >= 2; i += 1 {
-		p := (*[8]int16)(buf[i:])
-		p0, p1, p2, p3, p4, p5, p6, p7 := int32(p[0]), int32(p[1]), int32(p[2]), int32(p[3]), int32(p[4]), int32(p[5]), int32(p[6]), int32(p[7])
-		v0 := p0*c0[0] + p1*c0[1] + p2*c0[2] + p3*c0[3] + p4*c0[4] + p5*c0[5] + p6*c0[6] + p7*c0[7]
-		v1 := p0*c6[0] + p1*c6[1] + p2*c6[2] + p3*c6[3] + p4*c6[4] + p5*c6[5] + p6*c6[6] + p7*c6[7]
+	k0, k6 := &resamplerPairs[0], &resamplerPairs[6]
+	q0 := pair(buf[0], buf[1])
+	q1 := pair(buf[1], buf[2])
+	q2 := pair(buf[2], buf[3])
+	q3 := pair(buf[3], buf[4])
+	q4 := pair(buf[4], buf[5])
+	q5 := pair(buf[5], buf[6])
+	buf = buf[7:]
+	for len(out) >= 2 && len(buf) >= 1 {
+		next := (*[1]int16)(buf)
+		q6 := pair(int16(q5), next[0])
+		v0 := q0*k0[0] + q2*k0[1] + q4*k0[2] + q6*k0[3]
+		v1 := q0*k6[0] + q2*k6[1] + q4*k6[2] + q6*k6[3]
 		o := (*[2]int16)(out)
-		o[0] = sat16(rshiftRound(v0, 15))
-		o[1] = sat16(rshiftRound(v1, 15))
+		o[0] = fromPairs(v0)
+		o[1] = fromPairs(v1)
+		q0, q1, q2, q3, q4, q5 = q1, q2, q3, q4, q5, q6
+		buf = buf[1:]
 		out = out[2:]
 	}
 }
 
 func interpolate16(out, buf []int16) {
-	c0, c4, c8 := &resamplerTaps[0], &resamplerTaps[4], &resamplerTaps[8]
-	for i := 0; len(out) >= 3; i += 2 {
-		p := (*[9]int16)(buf[i:])
-		p0, p1, p2, p3, p4, p5, p6, p7, p8 := int32(p[0]), int32(p[1]), int32(p[2]), int32(p[3]), int32(p[4]), int32(p[5]), int32(p[6]), int32(p[7]), int32(p[8])
-		v0 := p0*c0[0] + p1*c0[1] + p2*c0[2] + p3*c0[3] + p4*c0[4] + p5*c0[5] + p6*c0[6] + p7*c0[7]
-		v1 := p0*c8[0] + p1*c8[1] + p2*c8[2] + p3*c8[3] + p4*c8[4] + p5*c8[5] + p6*c8[6] + p7*c8[7]
-		v2 := p1*c4[0] + p2*c4[1] + p3*c4[2] + p4*c4[3] + p5*c4[4] + p6*c4[5] + p7*c4[6] + p8*c4[7]
+	k0, k4, k8 := &resamplerPairs[0], &resamplerPairs[4], &resamplerPairs[8]
+	q0 := pair(buf[0], buf[1])
+	q1 := pair(buf[1], buf[2])
+	q2 := pair(buf[2], buf[3])
+	q3 := pair(buf[3], buf[4])
+	q4 := pair(buf[4], buf[5])
+	q5 := pair(buf[5], buf[6])
+	buf = buf[7:]
+	for len(out) >= 3 && len(buf) >= 2 {
+		next := (*[2]int16)(buf)
+		q6 := pair(int16(q5), next[0])
+		q7 := pair(next[0], next[1])
+		v0 := q0*k0[0] + q2*k0[1] + q4*k0[2] + q6*k0[3]
+		v1 := q0*k8[0] + q2*k8[1] + q4*k8[2] + q6*k8[3]
+		v2 := q1*k4[0] + q3*k4[1] + q5*k4[2] + q7*k4[3]
 		o := (*[3]int16)(out)
-		o[0] = sat16(rshiftRound(v0, 15))
-		o[1] = sat16(rshiftRound(v1, 15))
-		o[2] = sat16(rshiftRound(v2, 15))
+		o[0] = fromPairs(v0)
+		o[1] = fromPairs(v1)
+		o[2] = fromPairs(v2)
+		q0, q1, q2, q3, q4, q5 = q2, q3, q4, q5, q6, q7
+		buf = buf[2:]
 		out = out[3:]
 	}
+}
+
+// The interpolation filter's dot product is taken two taps to a multiplication.
+// A pair holds two neighbouring samples, the earlier 32 bits above the later,
+// and a tap pair holds two taps the other way round, so that the middle of
+// their product is the sum of the two products wanted. Below it lies one
+// product of the later sample, which fromPairs rounds away: over the four
+// pairs those stay within 31 bits.
+
+// resamplerPairs is resamplerTaps with the taps of each phase paired.
+var resamplerPairs = func() (k [12][4]int64) {
+	for i := range k {
+		for j := range k[i] {
+			k[i][j] = int64(resamplerTaps[i][2*j+1])<<32 + int64(resamplerTaps[i][2*j])
+		}
+	}
+	return k
+}()
+
+func pair(a, b int16) int64 { return int64(a)<<32 + int64(b) }
+
+// fromPairs turns a sum of products of pairs into an output sample.
+func fromPairs(v int64) int16 {
+	return sat16(rshiftRound(int32((v+1<<31)>>32), 15))
 }
 
 // double upsamples in by two into out: each output of a pair comes from its
