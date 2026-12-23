@@ -119,22 +119,42 @@ func (d *Decoder) MaxFrames() int {
 	return 2 * frameSize
 }
 
+// psPreroll is how far back a seek goes in a stream that may use parametric
+// stereo. Its header (ISO/IEC 14496-3, 8.6.4), and parameters that do not build
+// on earlier frames, are only sent from time to time: about once a second by
+// the encoders measured, which is at most 23 access units at the core rates of
+// HE-AAC v2 (up to 24 kHz). One more gets from there to the wanted unit.
+const psPreroll = 24
+
 // Preroll is one access unit, whose second half overlaps the next one, or three
-// with SBR, whose data and filters reach further back. Before the format is
-// settled it allows for SBR wherever the configuration makes it likely.
+// with SBR, whose data and filters reach further back, or 24 where there may be
+// parametric stereo (a mono core with stereo output), whose settings are sent
+// about once a second. Before the format is settled it allows for SBR and
+// parametric stereo wherever the configuration and the core rate leave them
+// likely, so it can be larger than it is after the first packet.
+//
+// The values count on the decoder having read the start of the stream. One that
+// begins in the middle has no SBR header until the stream repeats it, and
+// decodes without the high band, and without the stereo image, until then.
 func (d *Decoder) Preroll() core.Preroll {
 	sbr := d.sbr != nil
+	ps := sbr && d.format.Channels == 2
 	if !d.settled {
 		sbr = d.config.SBR || !d.config.SBRAbsent && d.config.SampleRate <= 24000
+		ps = sbr && !d.config.PSAbsent
 	}
-	if sbr {
-		frames := 3 * frameSize
-		if !d.downsampled() {
-			frames *= 2
-		}
-		return core.Preroll{Packets: 3, Frames: frames}
+	if !sbr {
+		return core.Preroll{Packets: 1, Frames: frameSize}
 	}
-	return core.Preroll{Packets: 1, Frames: frameSize}
+	packets := 3
+	if ps && d.config.Channels == 1 {
+		packets = psPreroll
+	}
+	frames := packets * frameSize
+	if !d.downsampled() {
+		frames *= 2
+	}
+	return core.Preroll{Packets: packets, Frames: frames}
 }
 
 // Reset forgets earlier packets.

@@ -1,6 +1,7 @@
 package aac
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"math"
@@ -159,14 +160,15 @@ func TestSBRFormat(t *testing.T) {
 		rate, channels  int
 		frames          int
 		announced, more int // channels and rate before the first packet
+		before, after   int // packets of pre-roll before and after it
 	}{
-		"explicit":              {asc(3), sbrPayload(true, false), 48000, 1, 2048, 1, 48000},
-		"implicit":              {asc(0), sbrPayload(true, false), 48000, 1, 2048, 1, 24000},
-		"parametric":            {asc(0), sbrPayload(true, true), 48000, 2, 2048, 1, 24000},
-		"header comes later":    {asc(0), sbrPayload(false, false), 48000, 2, 2048, 1, 24000},
-		"explicit, no SBR data": {asc(3), nil, 48000, 2, 2048, 1, 48000},
-		"downsampled":           {asc(6), sbrPayload(true, false), 24000, 1, 1024, 1, 24000},
-		"no SBR at all":         {asc(0), nil, 24000, 1, 1024, 1, 24000},
+		"explicit":              {asc(3), sbrPayload(true, false), 48000, 1, 2048, 1, 48000, 24, 3},
+		"implicit":              {asc(0), sbrPayload(true, false), 48000, 1, 2048, 1, 24000, 24, 3},
+		"parametric":            {asc(0), sbrPayload(true, true), 48000, 2, 2048, 1, 24000, 24, 24},
+		"header comes later":    {asc(0), sbrPayload(false, false), 48000, 2, 2048, 1, 24000, 24, 24},
+		"explicit, no SBR data": {asc(3), nil, 48000, 2, 2048, 1, 48000, 24, 24},
+		"downsampled":           {asc(6), sbrPayload(true, false), 24000, 1, 1024, 1, 24000, 24, 3},
+		"no SBR at all":         {asc(0), nil, 24000, 1, 1024, 1, 24000, 24, 1},
 	} {
 		d, err := NewDecoder(test.config)
 		if err != nil {
@@ -177,6 +179,9 @@ func TestSBRFormat(t *testing.T) {
 		}
 		if d.MaxFrames() != 2048 {
 			t.Error(name, "MaxFrames", d.MaxFrames())
+		}
+		if p := d.Preroll(); p.Packets != test.before {
+			t.Error(name, "pre-roll before the first packet", p)
 		}
 		buf := make([]float32, 2*2048)
 		short := buf[:test.frames*test.channels-1]
@@ -196,6 +201,13 @@ func TestSBRFormat(t *testing.T) {
 			if f := d.Format(); f.SampleRate != test.rate || f.Channels != test.channels {
 				t.Fatal(name, "format changed to", f.SampleRate, f.Channels)
 			}
+		}
+		per := test.frames
+		if per == 2048 && test.after == 1 {
+			per = 1024
+		}
+		if p := d.Preroll(); p.Packets != test.after || p.Frames != test.after*per {
+			t.Error(name, "pre-roll after the first packet", p)
 		}
 	}
 }
@@ -403,6 +415,48 @@ func TestADTSWithSBR(t *testing.T) {
 	}
 	if n, exact := m.Length(); n != 4*2048 || !exact {
 		t.Fatal(n, exact)
+	}
+}
+
+// Parametric stereo sends its settings only from time to time, so a seek has
+// to start far enough back to meet them. The file is a tone in HE-AAC v2 from
+// a widely used encoder, which sends them every 21 access units.
+func TestParametricStereoPreroll(t *testing.T) {
+	m, c := openStream(t, mustRead(t, "tone-he2.aac"))
+	d := c.(*Decoder)
+	var units [][]byte
+	for {
+		var p core.Packet
+		if err := m.Next(&p); err == io.EOF {
+			break
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		units = append(units, bytes.Clone(p.Data))
+	}
+	buf := make([]float32, 2*d.MaxFrames())
+	decode := func(i int) []float32 {
+		n, err := d.Decode(units[i], buf)
+		if err != nil || n != 2048 {
+			t.Fatal(i, n, err)
+		}
+		return buf[:2*n]
+	}
+	var linear [][]float32
+	for i := range units {
+		linear = append(linear, slices.Clone(decode(i)))
+	}
+	pre := d.Preroll().Packets
+	for target := range units {
+		d.Reset()
+		for i := max(target-pre, 0); i < target; i++ {
+			decode(i)
+		}
+		for k, v := range decode(target) {
+			if diff := v - linear[target][k]; diff > 1e-3 || diff < -1e-3 {
+				t.Fatalf("a seek to unit %d with %d of pre-roll differs by %g", target, pre, diff)
+			}
+		}
 	}
 }
 
