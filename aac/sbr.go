@@ -89,6 +89,12 @@ func (s *sbrDecoder) prepare(f *sbrFrame, channels int) {
 		return
 	}
 	s.previousBad = s.bad
+	if f.lost {
+		// As at the start, until a header arrives.
+		s.bad, s.previousBad = false, false
+		s.upsample()
+		return
+	}
 	if f.badHeader {
 		s.upsample()
 		return

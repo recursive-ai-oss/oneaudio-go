@@ -511,3 +511,45 @@ func TestHeaderAfterReset(t *testing.T) {
 		}
 	}
 }
+
+// A header that payload after payload does not fit is another stream's: one
+// damaged payload is concealed, but a run of them brings back the plain
+// upsampling of the core until the next header.
+func TestUnfitHeaderIsGivenUp(t *testing.T) {
+	d, err := NewDecoder(asc(3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]float32, 2*2048)
+	decode := func(fill []byte) {
+		if _, err := d.Decode(unit(fill), buf); err != nil {
+			t.Fatal(err)
+		}
+	}
+	good := sbrPayload(false, false)
+	unfit := append(slices.Clone(good), 0, 0) // does not end where the data does
+	decode(sbrPayload(true, false))
+	for range 2 {
+		for range maxUnfit - 1 {
+			decode(unfit)
+		}
+		if d.sbr.state != sbrRunning {
+			t.Fatal("gave up too soon")
+		}
+		decode(good)
+	}
+	for range maxUnfit {
+		decode(unfit)
+	}
+	if d.sbr.state != sbrUpsampling {
+		t.Fatal("still running")
+	}
+	decode(good)
+	if d.sbr.state != sbrUpsampling {
+		t.Fatal("running without a header")
+	}
+	decode(sbrPayload(true, false))
+	if d.sbr.state != sbrRunning {
+		t.Fatal("the next header does not start the high band")
+	}
+}
