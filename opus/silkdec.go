@@ -6,7 +6,6 @@ package opus
 type resampler struct {
 	fsKHz int
 	delay int
-	step  int32
 	iir   [6]int32
 	fir   [8]int16
 	first [16]int16 // the delayed input
@@ -19,11 +18,6 @@ func (r *resampler) init(fsKHz int) {
 		r.delay = 4
 	case 16:
 		r.delay = 7
-	}
-	in := int32(fsKHz * 1000)
-	r.step = (in << 15) / 48000 << 2
-	for smulww(r.step, 48000) < in<<1 {
-		r.step++
 	}
 }
 
@@ -44,43 +38,116 @@ func (r *resampler) run(out, in []int16) {
 	for len(in) > 0 {
 		n := min(len(in), batch)
 		r.double(buf[8:8+2*n], in[:n])
-		for at := int32(0); at < int32(n)<<17; at += r.step {
-			t := smulwb(at&0xffff, 12)
-			p := buf[at>>16 : at>>16+8]
-			a, b := &silkResamplerFracFIR12[t], &silkResamplerFracFIR12[11-t]
-			v := int32(p[0])*int32(a[0]) + int32(p[1])*int32(a[1]) + int32(p[2])*int32(a[2]) + int32(p[3])*int32(a[3]) +
-				int32(p[4])*int32(b[3]) + int32(p[5])*int32(b[2]) + int32(p[6])*int32(b[1]) + int32(p[7])*int32(b[0])
-			out[0] = sat16(rshiftRound(v, 15))
-			out = out[1:]
+		size := n * (48 / r.fsKHz)
+		switch r.fsKHz {
+		case 8:
+			interpolate8(out[:size], buf[:2*n+8])
+		case 12:
+			interpolate12(out[:size], buf[:2*n+8])
+		default:
+			interpolate16(out[:n*3], buf[:2*n+8])
 		}
+		out = out[size:]
 		in = in[n:]
 		copy(buf[:8], buf[2*n:2*n+8])
 	}
 	copy(r.fir[:], buf[:8])
 }
 
-// double upsamples in by two into out.
-func (r *resampler) double(out, in []int16) {
-	s := &r.iir
-	allpass := func(in32 int32, s []int32, c *[3]int16) int16 {
-		x := smulwb(in32-s[0], int32(c[0]))
-		one := s[0] + x
-		s[0] = in32 + x
-		x = smulwb(one-s[1], int32(c[1]))
-		two := s[1] + x
-		s[1] = one + x
-		y := two - s[2]
-		x = smlawb(y, y, int32(c[2]))
-		one = s[2] + x
-		s[2] = two + x
-		return sat16(rshiftRound(one, 10))
-	}
-	for k, v := range in {
-		in32 := int32(v) << 10
-		out[2*k] = allpass(in32, s[0:3], &silkResamplerUp2Hq0)
-		out[2*k+1] = allpass(in32, s[3:6], &silkResamplerUp2Hq1)
+// The interpolation to 48 kHz steps through the doubled signal by a third, a
+// half or two thirds of a sample. RFC 6716 gives the step in 16 bits of
+// fraction, rounded up, which over the 10 ms of a batch never moves a position
+// to another of the twelve phases, so the phases repeat.
+
+func interpolate8(out, buf []int16) {
+	for i := 0; len(out) >= 3; i++ {
+		p := (*[8]int16)(buf[i:])
+		o := (*[3]int16)(out)
+		o[0] = taps(p, &resamplerTaps[0])
+		o[1] = taps(p, &resamplerTaps[4])
+		o[2] = taps(p, &resamplerTaps[8])
+		out = out[3:]
 	}
 }
+
+func interpolate12(out, buf []int16) {
+	for i := 0; len(out) >= 2; i++ {
+		p := (*[8]int16)(buf[i:])
+		o := (*[2]int16)(out)
+		o[0] = taps(p, &resamplerTaps[0])
+		o[1] = taps(p, &resamplerTaps[6])
+		out = out[2:]
+	}
+}
+
+func interpolate16(out, buf []int16) {
+	for i := 0; len(out) >= 3; i += 2 {
+		p := (*[9]int16)(buf[i:])
+		o := (*[3]int16)(out)
+		o[0] = taps((*[8]int16)(p[:8]), &resamplerTaps[0])
+		o[1] = taps((*[8]int16)(p[:8]), &resamplerTaps[8])
+		o[2] = taps((*[8]int16)(p[1:]), &resamplerTaps[4])
+		out = out[3:]
+	}
+}
+
+// taps applies one phase of the interpolation filter.
+func taps(p *[8]int16, c *[8]int32) int16 {
+	v := int32(p[0])*c[0] + int32(p[1])*c[1] + int32(p[2])*c[2] + int32(p[3])*c[3] +
+		int32(p[4])*c[4] + int32(p[5])*c[5] + int32(p[6])*c[6] + int32(p[7])*c[7]
+	return sat16(rshiftRound(v, 15))
+}
+
+// double upsamples in by two into out: each output of a pair comes from its
+// own chain of three all-pass sections.
+func (r *resampler) double(out, in []int16) {
+	s0, s1, s2 := r.iir[0], r.iir[1], r.iir[2]
+	s3, s4, s5 := r.iir[3], r.iir[4], r.iir[5]
+	a0, a1, a2 := int64(silkResamplerUp2Hq0[0]), int64(silkResamplerUp2Hq0[1]), int64(silkResamplerUp2Hq0[2])
+	b0, b1, b2 := int64(silkResamplerUp2Hq1[0]), int64(silkResamplerUp2Hq1[1]), int64(silkResamplerUp2Hq1[2])
+	out = out[:2*len(in)]
+	for k, v := range in {
+		in32 := int32(v) << 10
+
+		x := int32(int64(in32-s0) * a0 >> 16)
+		one := s0 + x
+		s0 = in32 + x
+		x = int32(int64(one-s1) * a1 >> 16)
+		two := s1 + x
+		s1 = one + x
+		y := two - s2
+		x = y + int32(int64(y)*a2>>16)
+		one = s2 + x
+		s2 = two + x
+		pair := (*[2]int16)(out[2*k:])
+		pair[0] = sat16(rshiftRound(one, 10))
+
+		x = int32(int64(in32-s3) * b0 >> 16)
+		one = s3 + x
+		s3 = in32 + x
+		x = int32(int64(one-s4) * b1 >> 16)
+		two = s4 + x
+		s4 = one + x
+		y = two - s5
+		x = y + int32(int64(y)*b2>>16)
+		one = s5 + x
+		s5 = two + x
+		pair[1] = sat16(rshiftRound(one, 10))
+	}
+	r.iir = [6]int32{s0, s1, s2, s3, s4, s5}
+}
+
+// resamplerTaps holds the eight taps of each of the twelve interpolation
+// phases; the second half of a phase mirrors the first half of its opposite.
+var resamplerTaps = func() (t [12][8]int32) {
+	for i := range t {
+		for j := range 4 {
+			t[i][j] = int32(silkResamplerFracFIR12[i][j])
+			t[i][7-j] = int32(silkResamplerFracFIR12[11-i][j])
+		}
+	}
+	return t
+}()
 
 // silkDecoder turns the SILK part of Opus frames into 48 kHz samples.
 type silkDecoder struct {

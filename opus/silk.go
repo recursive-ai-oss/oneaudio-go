@@ -450,13 +450,45 @@ func nlsfToLPC(a []int16, nlsf []int16) {
 // first len(b) outputs are zero.
 func lpcAnalysis(out, in []int16, b []int16) {
 	d := len(b)
-	for i := d; i < len(out); i++ {
-		past := in[i-d : i]
-		var pred int32
-		for j, c := range b {
-			pred += int32(past[d-1-j]) * int32(c)
+	in = in[:len(out)]
+	if d == maxLPCOrder {
+		c := (*[maxLPCOrder]int16)(b)
+		for i := d; i < len(out); i++ {
+			p := (*[maxLPCOrder]int16)(in[i-maxLPCOrder:])
+			pred := int32(p[15])*int32(c[0]) +
+				int32(p[14])*int32(c[1]) +
+				int32(p[13])*int32(c[2]) +
+				int32(p[12])*int32(c[3]) +
+				int32(p[11])*int32(c[4]) +
+				int32(p[10])*int32(c[5]) +
+				int32(p[9])*int32(c[6]) +
+				int32(p[8])*int32(c[7]) +
+				int32(p[7])*int32(c[8]) +
+				int32(p[6])*int32(c[9]) +
+				int32(p[5])*int32(c[10]) +
+				int32(p[4])*int32(c[11]) +
+				int32(p[3])*int32(c[12]) +
+				int32(p[2])*int32(c[13]) +
+				int32(p[1])*int32(c[14]) +
+				int32(p[0])*int32(c[15])
+			out[i] = sat16(rshiftRound(int32(in[i])<<12-pred, 12))
 		}
-		out[i] = sat16(rshiftRound(int32(in[i])<<12-pred, 12))
+	} else {
+		c := (*[10]int16)(b)
+		for i := d; i < len(out); i++ {
+			p := (*[10]int16)(in[i-10:])
+			pred := int32(p[9])*int32(c[0]) +
+				int32(p[8])*int32(c[1]) +
+				int32(p[7])*int32(c[2]) +
+				int32(p[6])*int32(c[3]) +
+				int32(p[5])*int32(c[4]) +
+				int32(p[4])*int32(c[5]) +
+				int32(p[3])*int32(c[6]) +
+				int32(p[2])*int32(c[7]) +
+				int32(p[1])*int32(c[8]) +
+				int32(p[0])*int32(c[9])
+			out[i] = sat16(rshiftRound(int32(in[i])<<12-pred, 12))
+		}
 	}
 	clear(out[:d])
 }
@@ -721,17 +753,16 @@ func decodePulses(d *rangeDecoder, pulses *[maxFrameLength]int32, signalType, qu
 	}
 
 	// Signs.
-	icdf := [2]uint8{}
 	base := silkSignICDF[7*(quantOffset+signalType<<1):]
 	for i := range (frameLength + 8) / 16 {
 		p := count[i] | shifts[i]<<5
 		if p == 0 {
 			continue
 		}
-		icdf[0] = base[min(p&0x1f, 6)]
+		sign := base[min(p&0x1f, 6)]
 		out := pulses[16*i : 16*i+16]
 		for j, v := range out {
-			if v > 0 && d.icdf(icdf[:], 8) == 0 {
+			if v > 0 && !d.binary(sign) {
 				out[j] = -v
 			}
 		}
@@ -825,6 +856,58 @@ func lpcStep(hist []int32, n int, a []int16) int32 {
 	return pred
 }
 
+// lpcSynthesis10 adds the prediction of order 10 to the residual res: h
+// holds 10 past values in Q10 followed by room for one new value for each of
+// res. Every product is truncated on its own.
+func lpcSynthesis10(h, res []int32, a []int16) {
+	c := (*[10]int16)(a)
+	h = h[:len(res)+10]
+	for i, r := range res {
+		p := (*[10]int32)(h[i:])
+		pred := 5 +
+			int32(int64(p[9])*int64(c[0])>>16) +
+			int32(int64(p[8])*int64(c[1])>>16) +
+			int32(int64(p[7])*int64(c[2])>>16) +
+			int32(int64(p[6])*int64(c[3])>>16) +
+			int32(int64(p[5])*int64(c[4])>>16) +
+			int32(int64(p[4])*int64(c[5])>>16) +
+			int32(int64(p[3])*int64(c[6])>>16) +
+			int32(int64(p[2])*int64(c[7])>>16) +
+			int32(int64(p[1])*int64(c[8])>>16) +
+			int32(int64(p[0])*int64(c[9])>>16)
+		h[i+10] = r + pred<<4
+	}
+}
+
+// lpcSynthesis16 adds the prediction of order 16 to the residual res: h
+// holds 16 past values in Q10 followed by room for one new value for each of
+// res. Every product is truncated on its own.
+func lpcSynthesis16(h, res []int32, a []int16) {
+	c := (*[16]int16)(a)
+	h = h[:len(res)+16]
+	for i, r := range res {
+		p := (*[16]int32)(h[i:])
+		pred := 8 +
+			int32(int64(p[15])*int64(c[0])>>16) +
+			int32(int64(p[14])*int64(c[1])>>16) +
+			int32(int64(p[13])*int64(c[2])>>16) +
+			int32(int64(p[12])*int64(c[3])>>16) +
+			int32(int64(p[11])*int64(c[4])>>16) +
+			int32(int64(p[10])*int64(c[5])>>16) +
+			int32(int64(p[9])*int64(c[6])>>16) +
+			int32(int64(p[8])*int64(c[7])>>16) +
+			int32(int64(p[7])*int64(c[8])>>16) +
+			int32(int64(p[6])*int64(c[9])>>16) +
+			int32(int64(p[5])*int64(c[10])>>16) +
+			int32(int64(p[4])*int64(c[11])>>16) +
+			int32(int64(p[3])*int64(c[12])>>16) +
+			int32(int64(p[2])*int64(c[13])>>16) +
+			int32(int64(p[1])*int64(c[14])>>16) +
+			int32(int64(p[0])*int64(c[15])>>16)
+		h[i+16] = r + pred<<4
+	}
+}
+
 // synthesize runs the long and short term synthesis filters over the
 // excitation (RFC 6716 4.2.7.8.6 and 4.2.7.9).
 func (c *silkChannel) synthesize(ctl *silkControl, out []int16, pulses *[maxFrameLength]int32) {
@@ -834,15 +917,12 @@ func (c *silkChannel) synthesize(ctl *silkControl, out []int16, pulses *[maxFram
 	for i := range c.frameLength {
 		seed = silkRand(seed)
 		e := pulses[i] << 14
-		if e > 0 {
-			e -= 80 << 4
-		} else if e < 0 {
-			e += 80 << 4
-		}
-		e += offset << 4
-		if seed < 0 {
-			e = -e
-		}
+		// Move a pulse towards zero by 80, and negate by the random sign,
+		// without branches, which would be hard to predict.
+		towards := e>>31 | int32(uint32(-e)>>31)
+		e += offset<<4 - towards*(80<<4)
+		flip := seed >> 31
+		e = e ^ flip - flip
 		c.exc[i] = e
 		seed += pulses[i]
 	}
@@ -902,13 +982,13 @@ func (c *silkChannel) synthesize(ctl *silkControl, out []int16, pulses *[maxFram
 
 		exc := c.exc[k*n : k*n+n]
 		if signalType == typeVoiced {
-			p := bufIdx - lag + ltpOrder/2
-			for i := range n {
-				pred := int32(2)
-				for j := range ltpOrder {
-					pred = smlawb(pred, sLTPQ15[p+i-j], int32(b[j]))
-				}
-				res[i] = exc[i] + pred<<1
+			// The five taps may include values this loop has written.
+			from := bufIdx - lag - ltpOrder/2
+			for i, e := range exc {
+				p := (*[ltpOrder]int32)(sLTPQ15[from+i:])
+				pred := 2 + smulwb(p[4], int32(b[0])) + smulwb(p[3], int32(b[1])) + smulwb(p[2], int32(b[2])) +
+					smulwb(p[1], int32(b[3])) + smulwb(p[0], int32(b[4]))
+				res[i] = e + pred<<1
 				sLTPQ15[bufIdx] = res[i] << 1
 				bufIdx++
 			}
@@ -916,11 +996,14 @@ func (c *silkChannel) synthesize(ctl *silkControl, out []int16, pulses *[maxFram
 			copy(res[:n], exc)
 		}
 
-		xq := out[k*n : k*n+n]
-		for i := range n {
-			pred := lpcStep(lpc[:], maxLPCOrder+i, a)
-			lpc[maxLPCOrder+i] = res[i] + pred<<4
-			xq[i] = sat16(rshiftRound(smulww(lpc[maxLPCOrder+i], gainQ10), 8))
+		if order == maxLPCOrder {
+			lpcSynthesis16(lpc[:], res[:n], a)
+		} else {
+			lpcSynthesis10(lpc[maxLPCOrder-10:], res[:n], a)
+		}
+		xq := out[k*n:][:n]
+		for i, v := range lpc[maxLPCOrder:][:len(xq)] {
+			xq[i] = sat16(rshiftRound(smulww(v, gainQ10), 8))
 		}
 		copy(lpc[:maxLPCOrder], lpc[n:n+maxLPCOrder])
 	}

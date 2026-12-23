@@ -109,6 +109,21 @@ func (d *rangeDecoder) icdf(icdf []uint8, ftb uint) int {
 	return len(icdf) - 1
 }
 
+// binary is icdf for a table of two symbols, f and zero, scaled to 2^8. It
+// reports whether the symbol is the second.
+func (d *rangeDecoder) binary(f uint8) bool {
+	s := (d.rng >> 8) * uint32(f)
+	one := d.val < s
+	if one {
+		d.rng = s
+	} else {
+		d.val -= s
+		d.rng -= s
+	}
+	d.normalize()
+	return one
+}
+
 // uint decodes a number below ft, which is at least 2 (RFC 6716 4.1.5).
 func (d *rangeDecoder) uint(ft uint32) uint32 {
 	ft--
