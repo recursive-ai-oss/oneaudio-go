@@ -3,6 +3,7 @@ package vorbis
 import (
 	"cmp"
 	"math"
+	"math/bits"
 	"slices"
 )
 
@@ -359,16 +360,25 @@ func renderLine(x0, y0, x1, y1 int, spectrum []float32) {
 		step = base - 1
 	}
 	ady := max(dy, -dy) - max(base, -base)*adx
-	y, e := y0, 0
 	out := spectrum[x0:min(x1, len(spectrum))]
-	out[0] *= inverseDB[y&255]
-	for i := 1; i < len(out); i++ {
-		if e += ady; e >= adx {
-			e -= adx
-			y += step
-		} else {
-			y += base
+	// Much of a curve is level.
+	if dy == 0 {
+		g := inverseDB[y0&255]
+		for i := range out {
+			out[i] *= g
 		}
+		return
+	}
+	y, e := y0, 0
+	out[0] *= inverseDB[y&255]
+	// Whether y takes the longer step follows no pattern a processor could
+	// predict, so the choice is made without a branch: over is all ones where
+	// the error has reached adx.
+	for i := 1; i < len(out); i++ {
+		e += ady
+		over := (adx - 1 - e) >> (bits.UintSize - 1)
+		e -= adx & over
+		y += base + (step-base)&over
 		out[i] *= inverseDB[y&255]
 	}
 }

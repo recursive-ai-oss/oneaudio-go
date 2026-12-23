@@ -261,21 +261,22 @@ func (d *Decoder) spectra(mapping *mapping, long, m int) {
 	}
 }
 
-// uncouple undoes the square polar coupling of two channels (4.3.5).
+// uncouple undoes the square polar coupling of two channels (4.3.5). With t
+// the angle, negated where the magnitude is not positive, a positive angle
+// gives the second channel m-t and any other gives the first m+t. The signs
+// in coded audio follow no pattern a processor could predict, so this works on
+// the bits and does not branch.
 func uncouple(magnitude, angle []float32) {
 	angle = angle[:len(magnitude)]
 	for i, m := range magnitude {
 		a := angle[i]
-		switch {
-		case m > 0 && a > 0:
-			angle[i] = m - a
-		case m > 0:
-			angle[i], magnitude[i] = m, m+a
-		case a > 0:
-			angle[i] = m + a
-		default:
-			angle[i], magnitude[i] = m, m-a
-		}
+		ab := math.Float32bits(a)
+		// All ones where the value is above zero.
+		mPositive := uint32(-int64(int32(math.Float32bits(m))) >> 63)
+		aPositive := uint32(-int64(int32(ab)) >> 63)
+		t := ab ^ (^mPositive & (1 << 31))
+		magnitude[i] = m + math.Float32frombits(t&^aPositive)
+		angle[i] = m - math.Float32frombits(t&aPositive)
 	}
 }
 
@@ -294,21 +295,31 @@ func (d *Decoder) overlap(dst []float32, out, c, n int) {
 	start := p/4 - w/2 // of the cross-over, in the output
 	shift := n/4 - p/4 // from the output to this block
 	j := out
-	put := func(v float32) {
-		// A hostile stream can overflow to values that are not numbers.
-		if !(v >= -math.MaxFloat32 && v <= math.MaxFloat32) {
+	// The last block alone, the cross-over, then this block alone. A hostile
+	// stream can overflow to values that are not numbers: v-v is not zero for
+	// exactly those and the infinities.
+	for _, v := range tail[:start] {
+		if v-v != 0 {
 			v = 0
 		}
 		dst[j] = v
 		j += ch
 	}
-	for t := range start {
-		put(tail[t])
+	falling, rising := tail[start:start+w], cur[start+shift:start+shift+w]
+	slope = slope[:w]
+	for i, a := range falling {
+		v := a*slope[w-1-i] + rising[i]*slope[i]
+		if v-v != 0 {
+			v = 0
+		}
+		dst[j] = v
+		j += ch
 	}
-	for i := range w {
-		put(tail[start+i]*slope[w-1-i] + cur[start+shift+i]*slope[i])
-	}
-	for t := start + w; t < (p+n)/4; t++ {
-		put(cur[t+shift])
+	for _, v := range cur[start+w+shift : (p+n)/4+shift] {
+		if v-v != 0 {
+			v = 0
+		}
+		dst[j] = v
+		j += ch
 	}
 }
