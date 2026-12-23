@@ -456,8 +456,14 @@ func FuzzDecoder(f *testing.F) {
 		buf := make([]float32, d.MaxFrames()*2)
 		for _, u := range [][]byte{a, b, a} {
 			n, _ := d.Decode(u, buf)
+			// The core decoder holds its output to 16. The filters and gains of
+			// SBR can raise that; it must stay finite.
+			limit := float32(16)
+			if d.sbr != nil {
+				limit = math.MaxFloat32
+			}
 			for _, v := range buf[:n*d.Format().Channels] {
-				if !(v >= -16 && v <= 16) {
+				if !(v >= -limit && v <= limit) {
 					t.Fatal("sample", v)
 				}
 			}
