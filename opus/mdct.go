@@ -18,11 +18,14 @@ const maxFFT = celtMaxFrame / 2
 // cpx is a complex number.
 type cpx struct{ r, i float32 }
 
-// fftStage combines p transforms of size m into one of size p*m. tw holds the
-// p-1 twiddle factors of each of the m butterflies in turn.
+// fftStage combines p transforms of size m into one of size p*m. The field for
+// its radix holds the p-1 twiddle factors of each of the m butterflies.
 type fftStage struct {
 	p, m int
-	tw   []cpx
+	tw   []cpx // for radix 2
+	tw3  [][2]cpx
+	tw4  [][3]cpx
+	tw5  [][4]cpx
 }
 
 type mdct struct {
@@ -70,9 +73,20 @@ func newMDCT(m int) *mdct {
 	for _, p := range radix {
 		st := fftStage{p: p, m: size}
 		for k := range size {
+			var w [4]cpx
 			for q := 1; q < p; q++ {
 				s, c := math.Sincos(2 * math.Pi * float64(q*k) / float64(p*size))
-				st.tw = append(st.tw, cpx{float32(c), float32(s)})
+				w[q-1] = cpx{float32(c), float32(s)}
+			}
+			switch p {
+			case 2:
+				st.tw = append(st.tw, w[0])
+			case 3:
+				st.tw3 = append(st.tw3, [2]cpx(w[:2]))
+			case 4:
+				st.tw4 = append(st.tw4, [3]cpx(w[:3]))
+			default:
+				st.tw5 = append(st.tw5, w)
 			}
 		}
 		t.stages = append(t.stages, st)
@@ -103,13 +117,13 @@ func (t *mdct) inverseFFT(a []cpx) {
 		case s.p == 4 && s.m == 1:
 			radix4First(a)
 		case s.p == 4:
-			radix4(a, s.m, s.tw)
+			radix4(a, s.m, s.tw4)
 		case s.p == 2:
 			radix2(a, s.m, s.tw)
 		case s.p == 3:
-			radix3(a, s.m, s.tw)
+			radix3(a, s.m, s.tw3)
 		default:
-			radix5(a, s.m, s.tw)
+			radix5(a, s.m, s.tw5)
 		}
 	}
 }
@@ -131,17 +145,16 @@ func radix4First(a []cpx) {
 	}
 }
 
-func radix4(a []cpx, m int, tw []cpx) {
+func radix4(a []cpx, m int, tw [][3]cpx) {
 	for len(a) >= 4*m {
 		a0 := a[:m]
 		a1 := a[m:][:len(a0)]
 		a2 := a[2*m:][:len(a0)]
 		a3 := a[3*m:][:len(a0)]
-		w := tw
+		w := tw[:len(a0)]
 		for k := range a0 {
 			in0 := a0[k]
-			in1, in2, in3 := mul(a1[k], w[0]), mul(a2[k], w[1]), mul(a3[k], w[2])
-			w = w[3:]
+			in1, in2, in3 := mul(a1[k], w[k][0]), mul(a2[k], w[k][1]), mul(a3[k], w[k][2])
 			s0, d0 := add(in0, in2), sub(in0, in2)
 			s1, d1 := add(in1, in3), sub(in1, in3)
 			a0[k] = add(s0, s1)
@@ -167,17 +180,16 @@ func radix2(a []cpx, m int, tw []cpx) {
 	}
 }
 
-func radix3(a []cpx, m int, tw []cpx) {
+func radix3(a []cpx, m int, tw [][2]cpx) {
 	const sin = 0.86602540378443864676 // sin(2*pi/3)
 	for len(a) >= 3*m {
 		a0 := a[:m]
 		a1 := a[m:][:len(a0)]
 		a2 := a[2*m:][:len(a0)]
-		w := tw
+		w := tw[:len(a0)]
 		for k := range a0 {
 			in0 := a0[k]
-			in1, in2 := mul(a1[k], w[0]), mul(a2[k], w[1])
-			w = w[2:]
+			in1, in2 := mul(a1[k], w[k][0]), mul(a2[k], w[k][1])
 			s, d := add(in1, in2), sub(in1, in2)
 			half := cpx{in0.r - 0.5*s.r, in0.i - 0.5*s.i}
 			jd := cpx{-sin * d.i, sin * d.r}
@@ -189,7 +201,7 @@ func radix3(a []cpx, m int, tw []cpx) {
 	}
 }
 
-func radix5(a []cpx, m int, tw []cpx) {
+func radix5(a []cpx, m int, tw [][4]cpx) {
 	const (
 		c1 = 0.30901699437494742410  // cos(2*pi/5)
 		c2 = -0.80901699437494742410 // cos(4*pi/5)
@@ -202,12 +214,11 @@ func radix5(a []cpx, m int, tw []cpx) {
 		a2 := a[2*m:][:len(a0)]
 		a3 := a[3*m:][:len(a0)]
 		a4 := a[4*m:][:len(a0)]
-		w := tw
+		w := tw[:len(a0)]
 		for k := range a0 {
 			in0 := a0[k]
-			in1, in2 := mul(a1[k], w[0]), mul(a2[k], w[1])
-			in3, in4 := mul(a3[k], w[2]), mul(a4[k], w[3])
-			w = w[4:]
+			in1, in2 := mul(a1[k], w[k][0]), mul(a2[k], w[k][1])
+			in3, in4 := mul(a3[k], w[k][2]), mul(a4[k], w[k][3])
 			p1, d1 := add(in1, in4), sub(in1, in4)
 			p2, d2 := add(in2, in3), sub(in2, in3)
 			e1 := cpx{in0.r + c1*p1.r + c2*p2.r, in0.i + c1*p1.i + c2*p2.i}
