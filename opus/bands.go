@@ -149,18 +149,38 @@ func renormalize(x []float32, gain float32) {
 func rotate(x []float32, stride int, c, s float32) {
 	n := len(x)
 	if stride == 1 && n >= 3 {
-		// Each step takes over a value from the one before it.
+		// Each step takes over a value from the one before it. Two steps are
+		// taken at once: the value the second hands on is s*s times the one
+		// taken over plus a part that needs only the input, so that a pair of
+		// samples waits for one multiplication and one addition of the pair
+		// before it, not two of each.
+		ss, cs := s*s, c*s
 		a := x[0]
-		for i := 1; i < n; i++ {
+		i := 1
+		for ; i+1 < n; i += 2 {
+			p := (*[3]float32)(x[i-1:])
+			b1, b2 := p[1], p[2]
+			p[0] = c*a - s*b1
+			p[1] = c*(c*b1+s*a) - s*b2
+			a = (c*b2 + cs*b1) + ss*a
+		}
+		if i < n {
 			b := x[i]
 			x[i-1] = c*a - s*b
 			a = c*b + s*a
 		}
 		x[n-1] = a
 		b := x[n-2]
-		for i := n - 3; i >= 0; i-- {
-			a := x[i]
-			x[i+1] = c*b + s*a
+		for i = n - 3; i >= 1; i -= 2 {
+			p := (*[3]float32)(x[i-1:])
+			a1, a2 := p[1], p[0]
+			p[2] = c*b + s*a1
+			p[1] = c*(c*a1-s*b) + s*a2
+			b = (c*a2 - cs*a1) + ss*b
+		}
+		if i == 0 {
+			a := x[0]
+			x[1] = c*b + s*a
 			b = c*a - s*b
 		}
 		x[0] = b

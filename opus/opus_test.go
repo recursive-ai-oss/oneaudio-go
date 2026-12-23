@@ -377,3 +377,32 @@ func TestDecodeVector(t *testing.T) {
 		}
 	}
 }
+
+// The rotation of stride 1, which takes two steps at once, agrees with the
+// steps of RFC 6716 4.3.4.3 taken singly.
+func TestRotate(t *testing.T) {
+	for n := 3; n < 40; n++ {
+		var x [40]float32
+		for i := range x {
+			x[i] = float32(i%17) - 8
+		}
+		y := x
+		c, s := float32(0.8), float32(0.6)
+		rotate(x[:n], 1, c, s)
+		for i := 0; i < n-1; i++ {
+			a, b := y[i], y[i+1]
+			y[i+1] = c*b + s*a
+			y[i] = c*a - s*b
+		}
+		for i := n - 3; i >= 0; i-- {
+			a, b := y[i], y[i+1]
+			y[i+1] = c*b + s*a
+			y[i] = c*a - s*b
+		}
+		for i := range x {
+			if math.Abs(float64(x[i]-y[i])) > 1e-4 {
+				t.Fatal(n, i, x[i], y[i])
+			}
+		}
+	}
+}
