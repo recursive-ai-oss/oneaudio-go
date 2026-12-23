@@ -159,9 +159,12 @@ func (d *Decoder) scalefactors(r *bitReader, h Header, gr, ch int, c *channelInf
 	}
 }
 
-// huffman decodes part3 into d.is, which ends at bit end of the main data, and
-// returns the number of lines before the trailing zeros.
-func (d *Decoder) huffman(r *bitReader, h Header, end int, c *channelInfo, b *bandList, is *[granuleLines]int32) int {
+// huffman decodes part3, which ends at bit end of the main data, and applies
+// the gains of ISO/IEC 11172-3 2.4.3.4: it fills d.xr[ch] and returns the number
+// of lines before the trailing zeros. b is the granule's list of bands and
+// d.sf[ch] their scalefactors.
+func (d *Decoder) huffman(r *bitReader, h Header, end int, c *channelInfo, b *bandList, ch int) int {
+	xr := &d.xr[ch]
 	region1 := b.start[min(c.region0+1, b.n)]
 	if c.blockType == 2 {
 		// Region 0 covers the lines of the first three short bands, also in a
@@ -171,35 +174,60 @@ func (d *Decoder) huffman(r *bitReader, h Header, end int, c *channelInfo, b *ba
 	}
 	region2 := b.start[min(c.region0+c.region1+2, b.n)]
 	big := 2 * c.bigValues
-	i := 0
+	i, band := 0, 0
 	for region, limit := range [3]int{region1, region2, granuleLines} {
 		limit = min(limit, big)
 		t := &bigTables[c.tableSelect[region]]
 		if t.table == nil {
-			for ; i < limit; i++ {
-				is[i] = 0
+			if i < limit {
+				clear(xr[i:limit])
+				i = limit
 			}
 			continue
 		}
-		if i < limit {
-			n := (limit - i + 1) &^ 1
-			t.pairs(r, is[i:i+n])
+		// One band at a time, as far as the region goes; bands are of even
+		// width, so pairs do not cross them.
+		for i < limit {
+			for band < b.n-1 && b.start[band+1] <= i {
+				band++
+			}
+			stop := limit
+			if e := b.start[band+1]; e > i && e < stop {
+				stop = e
+			}
+			n := (stop - i + 1) &^ 1
+			t.pairs(r, xr[i:i+n], d.gain(c, b, ch, band))
 			i += n
 		}
 	}
 	// count1: quadruples until the bits of the granule are used up.
+	bigEnd := i
 	quad := countTables[c.count1Table]
 	for r.pos < end && i+4 <= granuleLines {
-		quad.four(r, (*[4]int32)(is[i:]))
+		quad.four(r, (*[4]float32)(xr[i:]))
 		if r.pos > end {
 			break // stuffing that looked like a code
 		}
 		i += 4
 	}
-	for i > 0 && is[i-1] == 0 {
+	for i > 0 && xr[i-1] == 0 {
 		i--
 	}
-	clear(is[i:])
+	clear(xr[i:])
+	// The quadruples cross bands, so their gains come afterwards.
+	for k := bigEnd; k < i; {
+		for band < b.n-1 && b.start[band+1] <= k {
+			band++
+		}
+		stop := i
+		if e := b.start[band+1]; e > k && e < stop {
+			stop = e
+		}
+		gain := d.gain(c, b, ch, band)
+		for ; k < stop; k++ {
+			xr[k] *= gain
+		}
+	}
 	return i
 }
 
@@ -221,42 +249,18 @@ func init() {
 	}
 }
 
-// requantize applies the gains of ISO/IEC 11172-3 2.4.3.4 to lines 0 to n-1.
-func (d *Decoder) requantize(c *channelInfo, b *bandList, ch, n int) {
-	is, xr, sf := &d.is[ch], &d.xr[ch], &d.sf[ch]
-	for band := 0; band < b.n && b.start[band] < n; band++ {
-		// The exponent in quarter powers of two.
-		e := c.globalGain - 210
-		s := int(sf[band])
-		if w := b.window[band]; w >= 0 {
-			e -= 8 * c.subblockGain[w]
-		} else if c.preflag != 0 {
-			s += int(pretab[band])
-		}
-		e -= s << (1 + c.scalefacScale)
-		from, to := b.start[band], min(b.start[band+1], n)
-		scaleLines(xr[from:to], is[from:to], quarterPowers[(e+400)&511])
+// gain is what the lines of a band are multiplied by after the power law.
+func (d *Decoder) gain(c *channelInfo, b *bandList, ch, band int) float32 {
+	// The exponent in quarter powers of two.
+	e := c.globalGain - 210
+	s := int(d.sf[ch][band])
+	if w := b.window[band]; w >= 0 {
+		e -= 8 * c.subblockGain[w]
+	} else if c.preflag != 0 {
+		s += int(pretab[band])
 	}
-	clear(xr[n:])
-}
-
-// scaleLines sets x to sign(v) * |v|^(4/3) * gain.
-func scaleLines(x []float32, lines []int32, gain float32) {
-	for len(lines) >= 2 && len(x) >= 2 {
-		a, b := lines[0], lines[1]
-		x[0], x[1] = power43(a)*gain, power43(b)*gain
-		x, lines = x[2:], lines[2:]
-	}
-	if len(lines) == 1 && len(x) >= 1 {
-		x[0] = power43(lines[0]) * gain
-	}
-}
-
-// power43 is sign(v) * |v|^(4/3).
-func power43(v int32) float32 {
-	sign := v >> 31
-	m := pow43[uint32((v^sign)-sign)&(1<<14-1)]
-	return math.Float32frombits(math.Float32bits(m) ^ uint32(v)&(1<<31))
+	e -= s << (1 + c.scalefacScale)
+	return quarterPowers[(e+400)&511]
 }
 
 // stereo turns mid/side and intensity coded lines into left and right, ISO/IEC
@@ -286,7 +290,7 @@ func (d *Decoder) stereo(h Header, b *bandList) {
 	for band := range b.n {
 		zero := true
 		for i := b.start[band]; i < b.start[band+1]; i++ {
-			if d.is[1][i] != 0 {
+			if d.xr[1][i] != 0 {
 				zero = false
 				break
 			}
