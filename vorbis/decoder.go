@@ -45,6 +45,13 @@ type Decoder struct {
 	vectors  [][]float32  // the channels of one submap
 	skip     []bool
 	classes  []uint8
+	scratch  []float32 // the values of a vector that is not stored
+
+	// sizes holds the tables of each block size met, by its bit length.
+	sizes [15]struct {
+		imdct *dsp.IMDCT
+		slope []float32
+	}
 }
 
 // NewDecoder returns a decoder for the stream that config describes: the
@@ -89,31 +96,48 @@ func checkComment(b []byte) error {
 	return nil
 }
 
-// configure prepares the decoder for the streams that s describes. The buffers
-// are counted against the limit by parseSetup.
+// configure prepares the decoder for the streams that s describes, keeping the
+// buffers that are large enough: a chained file may change setup at every link.
+// The buffers are counted against the limit by parseSetup.
 func (d *Decoder) configure(s *setup) {
 	ch, long := s.info.Channels, s.info.LongBlock
 	d.s, d.modes = s, s.modeInfo()
 	d.format = core.Format{SampleRate: s.info.SampleRate, Channels: ch, Codec: core.Vorbis,
 		Layout: core.DefaultLayout(ch)}
 	d.previous = 0
-	d.curves = make([]curve, ch)
-	d.spectrum, d.tail = make([][]float32, ch), make([][]float32, ch)
+	d.curves = resize(d.curves, ch)
+	d.spectrum, d.tail = resize(d.spectrum, ch), resize(d.tail, ch)
 	for c := range ch {
-		d.spectrum[c], d.tail[c] = make([]float32, long/2), make([]float32, long/2)
+		d.spectrum[c], d.tail[c] = resize(d.spectrum[c], long/2), resize(d.tail[c], long/2)
 	}
-	d.block = make([]float32, long)
-	d.work = make([]complex64, long/4)
-	d.vectors, d.skip = make([][]float32, 0, ch), make([]bool, 0, ch)
-	d.classes = make([]uint8, ch*long/2)
+	d.block = resize(d.block, long)
+	d.work = resize(d.work, long/4)
+	d.vectors, d.skip = resize(d.vectors, ch)[:0], resize(d.skip, ch)[:0]
+	d.classes = resize(d.classes, ch*long/2)
+	// A residue fills at most all the channels' lines, a floor 0 at most 255
+	// values.
+	d.scratch = resize(d.scratch, max(ch*long/2, 256))
 	for b, n := range [2]int{s.info.ShortBlock, long} {
-		d.imdct[b] = dsp.NewIMDCT(n/2, 1)
-		d.slope[b] = make([]float32, n/2)
-		for i := range d.slope[b] {
-			x := math.Sin((float64(i) + 0.5) / float64(n/2) * math.Pi / 2)
-			d.slope[b][i] = float32(math.Sin(math.Pi / 2 * x * x))
+		tables := &d.sizes[ilog(n)]
+		if tables.imdct == nil {
+			tables.imdct = dsp.NewIMDCT(n/2, 1)
+			tables.slope = make([]float32, n/2)
+			for i := range tables.slope {
+				x := math.Sin((float64(i) + 0.5) / float64(n/2) * math.Pi / 2)
+				tables.slope[i] = float32(math.Sin(math.Pi / 2 * x * x))
+			}
 		}
+		d.imdct[b], d.slope[b] = tables.imdct, tables.slope
 	}
+}
+
+// resize returns s with length n, in the same memory where it has room. The
+// contents are unspecified.
+func resize[T any](s []T, n int) []T {
+	if cap(s) < n {
+		return make([]T, n)
+	}
+	return s[:n]
 }
 
 // Info returns what the identification header says.
@@ -185,7 +209,7 @@ func (d *Decoder) spectra(mapping *mapping, long, m int) {
 	ch := d.format.Channels
 	for c := range ch {
 		clear(d.spectrum[c][:m])
-		s.floors[mapping.floor[mapping.mux[c]]].decode(r, s.books, &d.curves[c])
+		s.floors[mapping.floor[mapping.mux[c]]].decode(r, s.books, &d.curves[c], d.scratch)
 		if r.eop {
 			// The packet ends inside the floors: a silent block (4.3.2).
 			for c := range ch {
@@ -215,7 +239,7 @@ func (d *Decoder) spectra(mapping *mapping, long, m int) {
 			}
 		}
 		if len(d.vectors) > 0 {
-			s.residues[number].decode(r, s.books, d.vectors, d.skip, d.classes)
+			s.residues[number].decode(r, s.books, d.vectors, d.skip, d.classes, d.scratch)
 		}
 	}
 

@@ -9,6 +9,12 @@ import (
 )
 
 const (
+	// Lookup vectors and fast decoding tables are built up to this many values
+	// and this many more for each byte of the setup header. What is beyond is
+	// decoded without them, more slowly and with the same result.
+	spareBase    = 4096
+	sparePerByte = 32
+
 	maxChannels = 8
 	// maxBlockFrames is the most frames a packet can give: half the largest
 	// block size (Vorbis I 4.2.2).
@@ -137,13 +143,17 @@ type setupParser struct {
 	r     bitReader
 	o     core.Options
 	s     *setup
-	size  int // of the header in bytes
 	bytes int // allocated for the decoder so far
 
-	ordered int // entries of the codebooks with ordered lengths
-	used    []int32
-	lengths []uint8
-	values  []uint16
+	// spare is what may still be built ahead of need, in entries of the
+	// tables that are a matter of speed alone.
+	spare int
+
+	size           int // of the header in bytes
+	orderedEntries int // of the codebooks with ordered lengths
+	used           []int32
+	lengths        []uint8
+	values         []uint16
 }
 
 func (p *setupParser) bad(format string, args ...any) error {
@@ -165,6 +175,12 @@ func (p *setupParser) grow(n int) error {
 
 // parseSetup reads the identification and setup headers of a stream.
 func parseSetup(ident, header []byte, o core.Options) (*setup, error) {
+	return parseSetupSparing(ident, header, o, spareBase+sparePerByte*len(header))
+}
+
+// parseSetupSparing is parseSetup with a given spare, 0 for no table that is
+// only there for speed.
+func parseSetupSparing(ident, header []byte, o core.Options, spare int) (*setup, error) {
 	info, err := ParseInfo(ident)
 	if err != nil {
 		return nil, err
@@ -175,7 +191,7 @@ func parseSetup(ident, header []byte, o core.Options) (*setup, error) {
 	if len(header) > o.Limits.MaxHeaderBytes {
 		return nil, core.Errorf(core.ErrLimit, core.Vorbis, -1, "setup header of %d bytes", len(header))
 	}
-	p := &setupParser{o: o, s: &setup{info: info}, size: len(header)}
+	p := &setupParser{o: o, s: &setup{info: info}, spare: spare, size: len(header)}
 	if len(header) < 7 || string(header[:7]) != "\x05vorbis" {
 		return nil, p.bad("not a setup header")
 	}

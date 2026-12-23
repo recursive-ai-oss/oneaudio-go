@@ -100,7 +100,9 @@ func (m *oggMapping) Link(headers [][]byte) (oggfile.Link, error) {
 		return oggfile.Link{}, err
 	}
 	return oggfile.Link{Channels: s.info.Channels, Rate: s.info.SampleRate,
-		Setup: &oggLink{ident: headers[0], header: headers[2], modes: s.modeInfo()}}, nil
+		// The headers kept are those last parsed, so that links that repeat
+		// them hold one copy.
+		Setup: &oggLink{ident: m.ident, header: m.header, modes: s.modeInfo()}}, nil
 }
 
 func (m *oggMapping) Activate(l oggfile.Link) error {

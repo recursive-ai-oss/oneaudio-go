@@ -65,10 +65,11 @@ func (p *setupParser) residue(s *residue) error {
 
 // decode adds the residue of one submap to vectors, which are zero and all of
 // the same length. skip marks those that are not coded. classes is scratch
-// space of at least a value for each partition of each vector.
+// space of at least a value for each partition of each vector, and scratch room
+// for as many values as the vectors hold together.
 //
 // The end of the packet ends decoding and keeps what was read (8.6.2).
-func (s *residue) decode(r *bitReader, books []codebook, vectors [][]float32, skip []bool, classes []uint8) {
+func (s *residue) decode(r *bitReader, books []codebook, vectors [][]float32, skip []bool, classes []uint8, scratch []float32) {
 	n, stride := len(vectors[0]), 1
 	coded := len(vectors)
 	if s.kind == 2 {
@@ -101,6 +102,13 @@ func (s *residue) decode(r *bitReader, books []codebook, vectors [][]float32, sk
 						return
 					}
 					row := classes[j*partitions:][:partitions]
+					// The last of the group is the lowest digit. With one
+					// class there is nothing to work out, and the group may
+					// be of any size.
+					if s.classes == 1 {
+						clear(row[done:min(done+classbook.dim, partitions)])
+						continue
+					}
 					for i := classbook.dim - 1; i >= 0; i-- {
 						if done+i < partitions {
 							row[done+i] = uint8(v % s.classes)
@@ -123,11 +131,11 @@ func (s *residue) decode(r *bitReader, books []codebook, vectors [][]float32, sk
 					var ok bool
 					switch s.kind {
 					case 0:
-						ok = addInterleaved(r, b, vectors[j][offset:offset+s.partition])
+						ok = addInterleaved(r, b, vectors[j][offset:offset+s.partition], scratch)
 					case 1:
-						ok = add(r, b, vectors[j][offset:offset+s.partition])
+						ok = add(r, b, vectors[j][offset:offset+s.partition], scratch)
 					default:
-						ok = addAcross(r, b, vectors, offset, s.partition)
+						ok = addAcross(r, b, vectors, offset, s.partition, scratch)
 					}
 					if !ok {
 						return
@@ -140,10 +148,10 @@ func (s *residue) decode(r *bitReader, books []codebook, vectors [][]float32, sk
 }
 
 // addInterleaved is residue format 0 (8.6.3).
-func addInterleaved(r *bitReader, b *codebook, out []float32) bool {
+func addInterleaved(r *bitReader, b *codebook, out, scratch []float32) bool {
 	step := len(out) / b.dim
 	for i := range step {
-		v := b.vector(r)
+		v := b.vector(r, b.dim, scratch)
 		if v == nil {
 			return false
 		}
@@ -156,33 +164,29 @@ func addInterleaved(r *bitReader, b *codebook, out []float32) bool {
 
 // add is residue format 1 (8.6.4). A partition that the book's dimension does
 // not divide takes only the start of its last vector.
-func add(r *bitReader, b *codebook, out []float32) bool {
+func add(r *bitReader, b *codebook, out, scratch []float32) bool {
 	for len(out) > 0 {
-		v := b.vector(r)
+		v := b.vector(r, len(out), scratch)
 		if v == nil {
 			return false
 		}
-		k := min(len(v), len(out))
-		for i, x := range v[:k] {
+		for i, x := range v {
 			out[i] += x
 		}
-		out = out[k:]
+		out = out[len(v):]
 	}
 	return true
 }
 
 // addAcross is format 1 on the interleaved vector of format 2, written straight
 // to the vectors it stands for.
-func addAcross(r *bitReader, b *codebook, vectors [][]float32, offset, count int) bool {
+func addAcross(r *bitReader, b *codebook, vectors [][]float32, offset, count int, scratch []float32) bool {
 	ch := len(vectors)
 	c, i := offset%ch, offset/ch
 	for count > 0 {
-		v := b.vector(r)
+		v := b.vector(r, count, scratch)
 		if v == nil {
 			return false
-		}
-		if len(v) > count {
-			v = v[:count]
 		}
 		count -= len(v)
 		for _, x := range v {

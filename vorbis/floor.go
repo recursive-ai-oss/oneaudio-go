@@ -29,9 +29,24 @@ type floor0 struct {
 	order, mapSize, bits, offset int
 
 	books []uint8
+	rate  int
+	scale float64 // from the Bark scale to bins
 	// maps holds, for each block size, the Bark bin of each line of the
-	// spectrum.
+	// spectrum, made when a block of that size first uses the floor.
 	maps [2][]int32
+}
+
+// bins is the map for a spectrum of n lines of block size b.
+func (f *floor0) bins(b, n int) []int32 {
+	if f.maps[b] == nil {
+		m := make([]int32, n)
+		for i := range m {
+			bin := int(math.Floor(bark(float64(f.rate)*float64(i)/float64(2*n)) * f.scale))
+			m[i] = int32(min(bin, f.mapSize-1))
+		}
+		f.maps[b] = m
+	}
+	return f.maps[b]
 }
 
 const maxPoints = 65
@@ -68,7 +83,11 @@ func (p *setupParser) floor(f *floor) error {
 
 // vectorBook reports whether a book can be read as vectors.
 func (p *setupParser) vectorBook(i int) bool {
-	return i < len(p.s.books) && p.s.books[i].dim > 0 && p.s.books[i].vectors != nil
+	if i >= len(p.s.books) || p.s.books[i].dim == 0 {
+		return false
+	}
+	b := &p.s.books[i]
+	return b.vectors != nil || b.lattice != nil
 }
 
 func bark(x float64) float64 {
@@ -92,16 +111,10 @@ func (p *setupParser) floor0(out *floor) error {
 	if r.eop || f.order == 0 || rate == 0 || f.mapSize == 0 {
 		return p.bad("bad floor 0")
 	}
-	scale := float64(f.mapSize) / bark(0.5*float64(rate))
-	for b, size := range [2]int{p.s.info.ShortBlock, p.s.info.LongBlock} {
-		n := size / 2
-		if err := p.grow(4 * n); err != nil {
+	f.rate, f.scale = rate, float64(f.mapSize)/bark(0.5*float64(rate))
+	for _, size := range [2]int{p.s.info.ShortBlock, p.s.info.LongBlock} {
+		if err := p.grow(4 * size / 2); err != nil {
 			return err
-		}
-		f.maps[b] = make([]int32, n)
-		for i := range n {
-			bin := int(math.Floor(bark(float64(rate)*float64(i)/float64(2*n)) * scale))
-			f.maps[b][i] = int32(min(bin, f.mapSize-1))
 		}
 	}
 	out.zero = f
@@ -179,15 +192,15 @@ func (p *setupParser) floor1(out *floor) error {
 
 // decode reads the floor of one channel from an audio packet. A packet that
 // ends inside it leaves the channel unused (6.2.2, 7.2.3).
-func (f *floor) decode(r *bitReader, books []codebook, c *curve) {
+func (f *floor) decode(r *bitReader, books []codebook, c *curve, scratch []float32) {
 	if f.zero != nil {
-		c.used = f.zero.decode(r, books, c)
+		c.used = f.zero.decode(r, books, c, scratch)
 	} else {
 		c.used = f.one.decode(r, books, c)
 	}
 }
 
-func (f *floor0) decode(r *bitReader, books []codebook, c *curve) bool {
+func (f *floor0) decode(r *bitReader, books []codebook, c *curve, scratch []float32) bool {
 	amplitude := uint64(r.read(min(f.bits, 32)))
 	if f.bits > 32 {
 		amplitude |= uint64(r.read(f.bits-32)) << 32
@@ -202,16 +215,16 @@ func (f *floor0) decode(r *bitReader, books []codebook, c *curve) bool {
 	book := &books[f.books[n]]
 	last := 0.0
 	for i := 0; i < f.order; {
-		v := book.vector(r)
-		if v == nil {
+		at := book.decode(r)
+		if at < 0 {
 			return false
 		}
 		// Values past the order are not used.
-		for _, x := range v[:min(len(v), f.order-i)] {
+		for _, x := range book.values(at, f.order-i, scratch) {
 			c.cosines[i] = math.Cos(float64(x) + last)
 			i++
 		}
-		last += float64(v[len(v)-1])
+		last += float64(book.lastValue(at))
 	}
 	c.amplitude = float64(amplitude) * float64(f.offset) / float64(uint64(1)<<f.bits-1)
 	return true
@@ -219,7 +232,7 @@ func (f *floor0) decode(r *bitReader, books []codebook, c *curve) bool {
 
 // apply multiplies the spectrum by the curve (6.2.3). b says which block size.
 func (f *floor0) apply(c *curve, b int, spectrum []float32) {
-	bins := f.maps[b][:len(spectrum)]
+	bins := f.bins(b, len(spectrum))
 	cosines := c.cosines[:f.order]
 	for i := 0; i < len(bins); {
 		bin := bins[i]
