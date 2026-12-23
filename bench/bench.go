@@ -84,12 +84,30 @@ type Decoder struct {
 	Name string
 	// Output is the sample format the decoder is timed producing.
 	Output string
+	// Asm is how to turn off the library's assembly, empty where it has none.
+	// Such a library is timed a second time, built that way.
+	Asm string
 	// Open, Seek and Packets are nil where the library has no such use.
 	// Seek opens a Stream that is also a Seeker.
 	Open    func(*Input) (Stream, error)
 	Seek    func(*Input) (Stream, error)
 	Packets func(*Input) (Packets, error)
 }
+
+// How the assembly of the libraries that have it is turned off. The tag is
+// theirs or that of their SIMD module; SIMD_DISABLE is read when a program
+// starts by github.com/tphakala/simd, through which tphakala's libraries detect
+// the CPU.
+const (
+	asmTag    = "-tags noasm"
+	asmEnv    = "SIMD_DISABLE=all"
+	asmBoth   = asmTag + " and " + asmEnv
+	asmPurego = "-tags purego (arm64 only)"
+)
+
+// asmOnly restricts a run to the libraries with assembly: the second pass,
+// built without it.
+var asmOnly = os.Getenv("BENCH_ASM_ONLY") != ""
 
 // Ours is the name of this library's entry.
 const Ours = "oneaudio"
