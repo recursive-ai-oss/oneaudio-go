@@ -12,8 +12,10 @@ import (
 
 func ilog(v uint32) int { return bits.Len32(v) }
 
-// maxFFT is the size of the largest transform, a quarter of 1920.
-const maxFFT = celtMaxFrame / 2
+// fftRoom is the room a transform works in: a power of two that holds the
+// largest, of a quarter of 1920, so that a masked index into it needs no
+// bounds check.
+const fftRoom = 512
 
 // cpx is a complex number.
 type cpx struct{ r, i float32 }
@@ -237,7 +239,7 @@ func radix5(a []cpx, m int, tw [][4]cpx) {
 
 // backward writes the block of coefficients in[0], in[stride], ... into out,
 // which holds m+120 samples: the first 120 are added to, the rest set.
-func (t *mdct) backward(out, in []float32, stride int, work *[maxFFT]cpx, g *[celtMaxFrame]float32) {
+func (t *mdct) backward(out, in []float32, stride int, work *[fftRoom]cpx, g *[celtMaxFrame]float32) {
 	m, n4 := t.m, t.m/2
 	a := work[:n4]
 	rot := t.rot[:n4]
@@ -247,14 +249,20 @@ func (t *mdct) backward(out, in []float32, stride int, work *[maxFFT]cpx, g *[ce
 		x, y := in[lo], in[hi]
 		lo += 2 * stride
 		hi -= 2 * stride
-		a[perm[i]] = cpx{x*w.r - y*w.i, -x*w.i - y*w.r}
+		work[perm[i]&(fftRoom-1)] = cpx{x*w.r - y*w.i, -x*w.i - y*w.r}
 	}
 	t.inverseFFT(a)
+	// Each value gives a sample from the front of b and one from its back.
 	b := g[:m]
-	for i, v := range a {
+	front, back := b, b
+	for i, v := range a[:len(rot)] {
+		if len(front) < 2 || len(back) < 2 {
+			break // never taken: b holds two samples for each value
+		}
 		w := rot[i]
-		b[2*i] = v.i*w.r - v.r*w.i
-		b[m-1-2*i] = v.i*w.i + v.r*w.r
+		front[0] = v.i*w.r - v.r*w.i
+		back[len(back)-1] = v.i*w.i + v.r*w.r
+		front, back = front[2:], back[:len(back)-2]
 	}
 
 	const ov = celtShort
@@ -263,18 +271,17 @@ func (t *mdct) backward(out, in []float32, stride int, work *[maxFFT]cpx, g *[ce
 	// block is copied, the two ends are folded over the window.
 	copy(out[ov:], b[ov/2:n4])
 	copy(out[n4+ov/2:m], b[n4:m-ov/2])
-	rise, fall := out[:ov/2], out[ov/2:ov]
-	head := b[:ov/2]
-	win := celtWindow[:ov]
+	rise, fall := (*[ov / 2]float32)(out), (*[ov / 2]float32)(out[ov/2:])
+	head := (*[ov / 2]float32)(b)
+	win := (*[ov]float32)(celtWindow[:])
 	for i := range head {
 		v := head[ov/2-1-i]
 		rise[i] -= win[i] * v
 		fall[ov/2-1-i] += win[ov-1-i] * v
 	}
-	rise, fall = out[m:][:ov/2], out[m+ov/2:][:ov/2]
-	tail := b[m-ov/2:][:ov/2]
-	for i := range rise {
-		v := tail[i]
+	rise, fall = (*[ov / 2]float32)(out[m:]), (*[ov / 2]float32)(out[m+ov/2:])
+	tail := (*[ov / 2]float32)(b[m-ov/2:])
+	for i, v := range tail {
 		rise[i] = win[ov-1-i] * v
 		fall[ov/2-1-i] = win[i] * v
 	}
