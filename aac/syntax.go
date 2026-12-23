@@ -445,46 +445,23 @@ func (d *Decoder) spectrum(c *channel) error {
 			if book == zeroBook || book > escapeBook {
 				continue
 			}
-			shape := bookShapes[book]
 			table := huffman[book]
-			mask := 1<<shape.bits - 1
 			from, to := int(info.offsets[b]), int(info.offsets[b+1])
 			for w := window; w < window+info.groupLen[g]; w++ {
 				q := c.quant[w*shortSize+from : w*shortSize+to]
-				for k := 0; k < len(q); k += shape.dim {
-					s := decodeSymbol(r, table)
-					v := q[k : k+shape.dim]
-					for i := range v {
-						v[i] = int32(s&mask - shape.offset)
-						s >>= shape.bits
+				switch book {
+				case 1, 2:
+					signedQuads(r, table, q)
+				case 3, 4:
+					unsignedQuads(r, table, q)
+				case 5, 6:
+					signedPairs(r, table, q)
+				case escapeBook:
+					if !escapePairs(r, table, q) {
+						return d.damaged("escape sequence is too long")
 					}
-					if shape.offset != 0 {
-						continue
-					}
-					for i, x := range v {
-						if x != 0 && r.bit() {
-							v[i] = -x
-						}
-					}
-					if book != escapeBook {
-						continue
-					}
-					for i, x := range v {
-						if x != 16 && x != -16 {
-							continue
-						}
-						n := 4
-						for r.bit() {
-							if n++; n > 12 {
-								return d.damaged("escape sequence is too long")
-							}
-						}
-						e := int32(1<<n + r.read(n))
-						if x < 0 {
-							e = -e
-						}
-						v[i] = e
-					}
+				default:
+					unsignedPairs(r, table, q)
 				}
 				if r.overrun() {
 					return d.damaged("%v", errTruncated)

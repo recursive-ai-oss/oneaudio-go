@@ -206,9 +206,11 @@ func (d *Decoder) Decode(packet []byte, dst []float32) (frames int, err error) {
 	d.synthesize()
 	const scale = 1.0 / 32768
 	if d.sbr == nil {
-		for n := range channels {
-			for i, v := range d.ch[n].time {
-				dst[i*channels+n] = v * scale
+		if channels == 2 {
+			interleave(dst, d.ch[0].time[:], d.ch[1].time[:], scale)
+		} else {
+			for i, v := range d.ch[0].time {
+				dst[i] = v * scale
 			}
 		}
 		return frames, nil
@@ -220,12 +222,23 @@ func (d *Decoder) Decode(packet []byte, dst []float32) (frames int, err error) {
 	}
 	coreChannels := [2]*channel{&d.ch[0], &d.ch[1]}
 	d.sbr.process(coreChannels[:d.config.Channels], &d.output, channels)
-	for n := range channels {
-		for i, v := range d.output[n][:frames] {
-			dst[i*channels+n] = v * scale
+	if channels == 2 {
+		interleave(dst, d.output[0][:frames], d.output[1][:frames], scale)
+	} else {
+		for i, v := range d.output[0][:frames] {
+			dst[i] = v * scale
 		}
 	}
 	return frames, nil
+}
+
+// interleave writes two channels to dst, scaled.
+func interleave(dst, left, right []float32, scale float32) {
+	right = right[:len(left)]
+	for i, v := range left {
+		p := dst[2*i : 2*i+2 : 2*i+2]
+		p[0], p[1] = v*scale, right[i]*scale
+	}
 }
 
 // probe sets the format that the first block shows. It can be asked again, for

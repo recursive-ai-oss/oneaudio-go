@@ -20,23 +20,6 @@ const (
 	intensityBook  = 15 // in phase
 )
 
-// bookShapes gives how a spectrum symbol unpacks: the number of values, the
-// bits of each, and the offset subtracted. Books with no offset are followed by
-// sign bits.
-var bookShapes = [12]struct{ dim, bits, offset int }{
-	1:  {4, 2, 1},
-	2:  {4, 2, 1},
-	3:  {4, 2, 0},
-	4:  {4, 2, 0},
-	5:  {2, 4, 4},
-	6:  {2, 4, 4},
-	7:  {2, 4, 0},
-	8:  {2, 4, 0},
-	9:  {2, 4, 0},
-	10: {2, 4, 0},
-	11: {2, 5, 0},
-}
-
 var huffman = func() (tables [12][]uint32) {
 	for i := range codebooks {
 		tables[i] = buildHuffman(codebooks[i].symbols, codebooks[i].lengths)

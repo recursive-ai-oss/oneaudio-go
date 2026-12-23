@@ -9,8 +9,9 @@ type bitReader struct {
 	pos  int // in bits
 }
 
-// peek returns the next n bits, n at most 32, without consuming them.
-func (r *bitReader) peek(n int) uint32 {
+// window returns the bits from the position on, the next one highest. At least
+// 57 of them are the data's, or zeros past its end.
+func (r *bitReader) window() uint64 {
 	var v uint64
 	if i := r.pos >> 3; i+8 <= len(r.data) {
 		v = binary.BigEndian.Uint64(r.data[i:])
@@ -22,8 +23,11 @@ func (r *bitReader) peek(n int) uint32 {
 			}
 		}
 	}
-	return uint32(v << (r.pos & 7) >> (64 - n))
+	return v << (r.pos & 7)
 }
+
+// peek returns the next n bits, n at most 32, without consuming them.
+func (r *bitReader) peek(n int) uint32 { return uint32(r.window() >> (64 - n)) }
 
 func (r *bitReader) read(n int) int {
 	v := r.peek(n)
