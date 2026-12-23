@@ -297,3 +297,14 @@ func TestExp2(t *testing.T) {
 		}
 	}
 }
+
+// The table behind tellFrac gives what the squaring of RFC 6716 4.1.6 gives,
+// for every 16-bit range.
+func TestTellFrac(t *testing.T) {
+	for r := uint32(1 << 15); r < 1<<16; r++ {
+		d := rangeDecoder{rng: r, total: 100}
+		if got, want := d.tellFrac(), 100<<bitRes-(16<<bitRes+log2Eighths(r)); got != want {
+			t.Fatalf("range %d: %d, want %d", r, got, want)
+		}
+	}
+}
