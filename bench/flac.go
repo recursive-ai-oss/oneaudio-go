@@ -178,5 +178,5 @@ var flacDecoders = []Decoder{
 		Open:    mewkizOpen(func(r *bytes.Reader) (*mewkiz.Stream, error) { return mewkiz.New(r) }),
 		Seek:    mewkizOpen(func(r *bytes.Reader) (*mewkiz.Stream, error) { return mewkiz.NewSeek(r) }),
 		Packets: packetsMewkiz},
-	{Name: "tphakala/go-flac", Output: "int16/int24", Open: openTphakalaFLAC, Seek: openTphakalaFLAC},
+	{Name: "tphakala/go-flac", Output: "int16/int24", Asm: asmEnv, Open: openTphakalaFLAC, Seek: openTphakalaFLAC},
 }

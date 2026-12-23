@@ -23,7 +23,7 @@ func BenchmarkAudio(b *testing.B) {
 			} {
 				b.Run(op.name, func(b *testing.B) {
 					for _, d := range Decoders[r.Codec] {
-						if !has(d, op.check) {
+						if !has(d, op.check) || asmOnly && d.Asm == "" {
 							continue
 						}
 						b.Run(d.Name, func(b *testing.B) {

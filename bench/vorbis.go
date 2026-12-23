@@ -80,7 +80,7 @@ var vorbisDecoders = []Decoder{
 			p.decode = func(b []byte) ([]float32, error) { return d.DecodeInto(b, buf) }
 			return p, nil
 		}},
-	{Name: "gen2brain/vorbis", Output: "float32", Open: openG2Vorbis, Seek: openG2Vorbis,
+	{Name: "gen2brain/vorbis", Output: "float32", Asm: asmTag, Open: openG2Vorbis, Seek: openG2Vorbis,
 		Packets: func(in *Input) (Packets, error) {
 			h := vorbisHeaders(in.Config)
 			d, err := g2vorbis.NewDecoder(h[0], h[1], h[2])

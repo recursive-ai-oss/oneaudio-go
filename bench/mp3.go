@@ -74,7 +74,7 @@ var mp3Decoders = []Decoder{
 		Open: byteStream(hajime.NewDecoder), Seek: byteStream(hajime.NewDecoder)},
 	{Name: "llehouerou/go-mp3", Output: "int16",
 		Open: byteStream(llehouerou.NewDecoder), Seek: byteStream(llehouerou.NewDecoder)},
-	{Name: "tphakala/go-mp3", Output: "float32",
+	{Name: "tphakala/go-mp3", Output: "float32", Asm: asmTag,
 		Open: func(in *Input) (Stream, error) {
 			s := &tphakalaStream{d: tpmp3.NewDecoder(), rest: in.Data, buf: make([]float32, 1152*2)}
 			// The format is known from the first frame on.

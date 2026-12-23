@@ -195,8 +195,8 @@ func packetsLlehouerou(in *Input) (Packets, error) {
 
 var aacDecoders = []Decoder{
 	ours(oneaudio.AAC),
-	{Name: "tphakala/go-aac", Output: "int16", Open: openTphakalaAAC, Packets: packetsTphakalaAAC},
-	{Name: "gen2brain/aac", Output: "float32", Open: openG2AAC, Seek: openG2AAC, Packets: packetsG2AAC},
+	{Name: "tphakala/go-aac", Output: "int16", Asm: asmBoth, Open: openTphakalaAAC, Packets: packetsTphakalaAAC},
+	{Name: "gen2brain/aac", Output: "float32", Asm: asmTag, Open: openG2AAC, Seek: openG2AAC, Packets: packetsG2AAC},
 	packetDecoder("fzn0x/mixmusic", "float32", packetsMix),
 	packetDecoder("skrashevich/go-aac", "float32", packetsSkrashevich),
 	packetDecoder("llehouerou/go-aac", "float32", packetsLlehouerou),

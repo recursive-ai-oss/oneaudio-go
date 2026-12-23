@@ -7,7 +7,9 @@ playback on one CPU core.
     ./run.sh
 
 makes the inputs, checks every decoder, runs the benchmarks at `-cpu 1` and
-prints one line per input and operation. It needs ffmpeg (with libmp3lame,
+prints one line per input and operation:
+ours, the best competitor without assembly, which decides the bar, and the best
+default build. It needs ffmpeg (with libmp3lame,
 libvorbis, libopus and libflite), ffprobe and curl, and a Go toolchain of the
 version in `go.mod`; this is a module of its own, so the library itself keeps
 requiring nothing. `./run.sh -c 1 -t 1x` shows quickly that everything runs, and
@@ -26,10 +28,29 @@ requiring nothing. `./run.sh -c 1 -t 1x` shows quickly that everything runs, and
 Versions are in `go.mod`. They are Go code only. Libraries that use cgo, load a
 native library, or carry a C or WebAssembly build of another decoder (as machine
 translations of C do, among them thesyncim/goaac and kazzmir/opus-go) are left
-out, and so are players' wrappers around the
-decoders above (beep, Ebitengine). Ports of C decoders written in Go are in.
-Several libraries have SIMD code in Go assembly, which is used as it is by
-default; oneaudio has none.
+out, and so are players' wrappers around the decoders above (beep, Ebitengine).
+Ports of C decoders written in Go are in.
+
+## Assembly
+
+oneaudio has none. **The bar is against each competitor's build without
+assembly**; its default build is timed and shown beside it. `run.sh` makes a
+second pass, built with `-tags noasm,purego` and run with `SIMD_DISABLE=all`,
+over the libraries that have assembly:
+
+| Library | Assembly for | Turned off by |
+|---|---|---|
+| tphakala/go-mp3 | amd64, arm64 | `noasm` tag |
+| tphakala/go-aac | amd64, arm64 | `noasm` tag and `SIMD_DISABLE=all` |
+| tphakala/go-flac | amd64, arm64 | `SIMD_DISABLE=all` |
+| tphakala/go-opus | amd64, arm, arm64 | `SIMD_DISABLE=all` |
+| gen2brain/aac, gen2brain/vorbis | amd64, arm64, riscv64 | `noasm` tag |
+| pion/opus | arm64 | `purego` tag |
+
+`SIMD_DISABLE` is the switch of github.com/tphakala/simd, through which these
+libraries detect the CPU: `all` clears every feature, which their documentation
+gives as the way to take the Go code. The other libraries have no assembly. The
+Go standard library's own stays on, for them as for oneaudio.
 
 Each library is used through its public API as its documentation shows. Where a
 library has no file reader, the benchmark walks the frames and calls its packet
