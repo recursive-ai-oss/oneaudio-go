@@ -242,12 +242,21 @@ func (d *Decoder) requantize(c *channelInfo, b *bandList, ch, n int) {
 
 // scaleLines sets x to sign(v) * |v|^(4/3) * gain.
 func scaleLines(x []float32, lines []int32, gain float32) {
-	x = x[:len(lines)]
-	for i, v := range lines {
-		sign := v >> 31
-		m := pow43[uint32((v^sign)-sign)&(1<<14-1)]
-		x[i] = math.Float32frombits(math.Float32bits(m)^uint32(v)&(1<<31)) * gain
+	for len(lines) >= 2 && len(x) >= 2 {
+		a, b := lines[0], lines[1]
+		x[0], x[1] = power43(a)*gain, power43(b)*gain
+		x, lines = x[2:], lines[2:]
 	}
+	if len(lines) == 1 && len(x) >= 1 {
+		x[0] = power43(lines[0]) * gain
+	}
+}
+
+// power43 is sign(v) * |v|^(4/3).
+func power43(v int32) float32 {
+	sign := v >> 31
+	m := pow43[uint32((v^sign)-sign)&(1<<14-1)]
+	return math.Float32frombits(math.Float32bits(m) ^ uint32(v)&(1<<31))
 }
 
 // stereo turns mid/side and intensity coded lines into left and right, ISO/IEC

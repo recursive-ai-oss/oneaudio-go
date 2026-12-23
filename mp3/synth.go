@@ -251,24 +251,23 @@ func (s *synthState) polyphase(in, out *[subbands]float32) {
 		a := (*[8]float32)(newer[(16+j)&31][at:])
 		b := (*[8]float32)(older[(16-j)&31][before:])
 		w := &synthTaps[j&15]
-		var low0, low1, high0, high1 float32
-		low0 += a[0]*w[0][0] - b[0]*w[0][1]
-		high0 -= a[0]*w[0][2] + b[0]*w[0][3]
-		low1 += a[1]*w[1][0] - b[1]*w[1][1]
-		high1 -= a[1]*w[1][2] + b[1]*w[1][3]
+		low0 := a[0]*w[0][0] - b[0]*w[0][1]
+		high0 := a[0]*w[0][2] + b[0]*w[0][3]
+		low1 := a[1]*w[1][0] - b[1]*w[1][1]
+		high1 := a[1]*w[1][2] + b[1]*w[1][3]
 		low0 += a[2]*w[2][0] - b[2]*w[2][1]
-		high0 -= a[2]*w[2][2] + b[2]*w[2][3]
+		high0 += a[2]*w[2][2] + b[2]*w[2][3]
 		low1 += a[3]*w[3][0] - b[3]*w[3][1]
-		high1 -= a[3]*w[3][2] + b[3]*w[3][3]
+		high1 += a[3]*w[3][2] + b[3]*w[3][3]
 		low0 += a[4]*w[4][0] - b[4]*w[4][1]
-		high0 -= a[4]*w[4][2] + b[4]*w[4][3]
+		high0 += a[4]*w[4][2] + b[4]*w[4][3]
 		low1 += a[5]*w[5][0] - b[5]*w[5][1]
-		high1 -= a[5]*w[5][2] + b[5]*w[5][3]
+		high1 += a[5]*w[5][2] + b[5]*w[5][3]
 		low0 += a[6]*w[6][0] - b[6]*w[6][1]
-		high0 -= a[6]*w[6][2] + b[6]*w[6][3]
+		high0 += a[6]*w[6][2] + b[6]*w[6][3]
 		low1 += a[7]*w[7][0] - b[7]*w[7][1]
-		high1 -= a[7]*w[7][2] + b[7]*w[7][3]
-		out[j&31], out[(32-j)&31] = low0+low1, high0+high1
+		high1 += a[7]*w[7][2] + b[7]*w[7][3]
+		out[j&31], out[(32-j)&31] = low0+low1, -(high0 + high1)
 	}
 	a := (*[8]float32)(newer[16][at:])
 	b := (*[8]float32)(older[16][before:])

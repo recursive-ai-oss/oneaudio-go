@@ -65,12 +65,19 @@ func signed(m int32, w uint64) (value int32, rest uint64, used int) {
 }
 
 // pairs decodes big_values into is, whose length is even. A code, the two
-// linbits fields and the sign bits are at most 47 bits, so each pair is one read
-// of the data.
+// linbits fields and the sign bits are at most 47 bits and, without linbits, 21,
+// so one read of the data serves a pair, or several.
 func (t *bigTable) pairs(r *bitReader, is []int32) {
 	table, linbits := t.table, t.linbits
+	need := 21 + 2*linbits
+	// w holds the next bits, the first highest; valid of them are the data's.
+	var w uint64
+	valid, pos := 0, r.pos
 	for ; len(is) >= 2; is = is[2:] {
-		w := r.window()
+		if valid < need {
+			r.pos = pos
+			w, valid = r.window(), 57
+		}
 		v, n := table.lookup(w)
 		w <<= n & 63
 		used := int(n)
@@ -80,16 +87,20 @@ func (t *bigTable) pairs(r *bitReader, is []int32) {
 			w <<= linbits & 63
 			used += linbits
 		}
-		x, w, nx := signed(x, w)
+		x, w2, nx := signed(x, w)
 		if y == 15 && linbits > 0 {
-			y += int32(w >> ((64 - linbits) & 63))
-			w <<= linbits & 63
+			y += int32(w2 >> ((64 - linbits) & 63))
+			w2 <<= linbits & 63
 			used += linbits
 		}
-		y, _, ny := signed(y, w)
+		y, w3, ny := signed(y, w2)
 		is[0], is[1] = x, y
-		r.pos += used + nx + ny
+		w = w3
+		used += nx + ny
+		pos += used
+		valid -= used
 	}
+	r.pos = pos
 }
 
 // four decodes one quadruple of count1.
