@@ -174,29 +174,42 @@ func comb(y []float32, buf []float32, at, t0, t1, n int, g0, g1 float32, tap0, t
 	}
 }
 
-// emit de-emphasises the newest n samples of each channel into pcm.
+// emit de-emphasises the newest n samples of each channel, an even number,
+// into pcm.
+//
+// The filter is y[i] = x[i] + p*y[i-1], with the state m = p*y[i-1] taken two
+// samples at a time: the next state is p*p*m plus a part that needs only the
+// input, so that each pair of samples waits for one multiplication and one
+// addition of the pair before it, not two of each.
 func (s *celtDecoder) emit(pcm []float32, n int) {
 	const scale = 1.0 / 32768
+	const p, pp = preemphasis, preemphasis * preemphasis
 	left := s.history(0)[celtHistory-n : celtHistory]
 	if s.channels == 2 {
 		right := s.history(1)[celtHistory-n:][:len(left)]
 		pcm = pcm[:2*len(left)]
 		l, r := s.deemph[0], s.deemph[1]
-		for j, x := range left {
-			a, b := x+l, right[j]+r
-			l, r = preemphasis*a, preemphasis*b
-			out := (*[2]float32)(pcm[2*j:])
-			out[0], out[1] = a*scale, b*scale
+		for len(left) >= 2 && len(right) >= 2 && len(pcm) >= 4 {
+			x0, x1, y0, y1 := left[0], left[1], right[0], right[1]
+			a, c := x0+l, y0+r
+			out := (*[4]float32)(pcm)
+			out[0], out[1] = a*scale, c*scale
+			out[2], out[3] = (x1+p*a)*scale, (y1+p*c)*scale
+			l = pp*l + (pp*x0 + p*x1)
+			r = pp*r + (pp*y0 + p*y1)
+			left, right, pcm = left[2:], right[2:], pcm[4:]
 		}
 		s.deemph = [2]float32{flush(l), flush(r)}
 		return
 	}
 	pcm = pcm[:len(left)]
 	m := s.deemph[0]
-	for j, x := range left {
-		t := x + m
-		m = preemphasis * t
-		pcm[j] = t * scale
+	for len(left) >= 2 && len(pcm) >= 2 {
+		x0, x1 := left[0], left[1]
+		a := x0 + m
+		pcm[0], pcm[1] = a*scale, (x1+p*a)*scale
+		m = pp*m + (pp*x0 + p*x1)
+		left, pcm = left[2:], pcm[2:]
 	}
 	s.deemph[0] = flush(m)
 }
