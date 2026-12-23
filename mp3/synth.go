@@ -5,6 +5,8 @@ import "math"
 // The hybrid filterbank of ISO/IEC 11172-3 2.4.3.4: alias reduction, an IMDCT
 // per subband with overlap-add, and the 32-band polyphase synthesis filter.
 
+//go:generate go run gen.go
+
 const (
 	subbands = 32
 	slots    = 18 // time samples per subband and granule
@@ -12,12 +14,16 @@ const (
 
 var (
 	aliasCS, aliasCA [8]float32
-	// imdctLong holds the windowed cosines of the long transform for each of
-	// the four block types (that of type 2 is unused).
-	imdctLong  [4][36][18]float32
-	imdctShort [12][6]float32
-	windowD    [512]float32
-	dctTwiddle [63]float32 // for lengths 32, 16, 8, 4 and 2, one after another
+	// longWindows holds the window of each block type (that of type 2 is
+	// unused), and shortWindow that of the short blocks.
+	longWindows [4][36]float32
+	shortWindow [12]float32
+	// synthTaps holds the window of the polyphase filter as output j takes it,
+	// together with output 32-j: for each of the eight pairs of slots the
+	// coefficients D[64i+j], D[64i+32+j], D[64i+32-j] and D[64i+64-j].
+	// synthEnds holds those of outputs 0 and 16, which have no partner.
+	synthTaps [16][8][4]float32
+	synthEnds [8][3]float32 // D[64i], D[64i+32] and D[64i+48]
 )
 
 func init() {
@@ -25,137 +31,178 @@ func init() {
 		aliasCS[i] = float32(1 / math.Sqrt(1+c*c))
 		aliasCA[i] = float32(c / math.Sqrt(1+c*c))
 	}
-	sine := func(i, n int) float64 { return math.Sin(math.Pi / float64(n) * (float64(i) + 0.5)) }
+	sine := func(i, n int) float32 { return float32(math.Sin(math.Pi / float64(n) * (float64(i) + 0.5))) }
 	for i := range 36 {
-		var w [4]float64
-		w[0] = sine(i, 36)
+		w := &longWindows
+		w[0][i] = sine(i, 36)
 		switch { // the start window, and the stop window as its mirror image
 		case i < 18:
-			w[1] = sine(i, 36)
+			w[1][i] = sine(i, 36)
 		case i < 24:
-			w[1] = 1
+			w[1][i] = 1
 		case i < 30:
-			w[1] = sine(i-18, 12)
+			w[1][i] = sine(i-18, 12)
 		}
 		switch {
 		case i >= 18:
-			w[3] = sine(i, 36)
+			w[3][i] = sine(i, 36)
 		case i >= 12:
-			w[3] = 1
+			w[3][i] = 1
 		case i >= 6:
-			w[3] = sine(i-6, 12)
-		}
-		for k := range 18 {
-			c := math.Cos(math.Pi / 72 * float64((2*i+1+18)*(2*k+1)))
-			for t := range 4 {
-				imdctLong[t][i][k] = float32(w[t] * c)
-			}
+			w[3][i] = sine(i-6, 12)
 		}
 	}
-	for i := range 12 {
-		for k := range 6 {
-			imdctShort[i][k] = float32(sine(i, 12) * math.Cos(math.Pi/24*float64((2*i+1+6)*(2*k+1))))
+	for i := range shortWindow {
+		shortWindow[i] = sine(i, 12)
+	}
+	d := func(i int) float32 { return float32(synthWindow[i]) / 65536 }
+	for i := range 8 {
+		for j := 1; j < 16; j++ {
+			synthTaps[j][i] = [4]float32{d(64*i + j), d(64*i + 32 + j), d(64*i + 32 - j), d(64*i + 64 - j)}
 		}
+		synthEnds[i] = [3]float32{d(64 * i), d(64*i + 32), d(64*i + 48)}
 	}
-	for i, v := range synthWindow {
-		windowD[i] = float32(v) / 65536
-	}
-	at := 0
-	for n := 32; n > 1; n /= 2 {
-		for k := range n / 2 {
-			dctTwiddle[at] = float32(0.5 / math.Cos(math.Pi*float64(2*k+1)/float64(2*n)))
-			at++
-		}
-	}
-}
-
-// dct replaces x by X[m] = sum x[k] cos(pi m (2k+1) / 2n), for n = len(x) a
-// power of two up to 32, with tw the twiddle factors from that length on.
-func dct(x, tmp, tw []float32) {
-	n := len(x)
-	if n == 1 {
-		return
-	}
-	h := n / 2
-	for k := range h {
-		a, b := x[k], x[n-1-k]
-		tmp[k], tmp[h+k] = a+b, (a-b)*tw[k]
-	}
-	dct(tmp[:h], x[:h], tw[h:])
-	dct(tmp[h:n], x[h:], tw[h:])
-	for m := range h - 1 {
-		x[2*m], x[2*m+1] = tmp[m], tmp[h+m]+tmp[h+m+1]
-	}
-	x[n-2], x[n-1] = tmp[h-1], tmp[n-1]
 }
 
 // synthState is what the filterbank of one channel carries from granule to
 // granule.
 type synthState struct {
 	overlap [subbands][slots]float32
-	v       [1024]float32 // a ring of 16 blocks of 64
-	offset  int
+	// history holds the transformed subband samples of the last 16 slots, the
+	// even and the odd slots apart: for each of the 32 values, the last eight,
+	// the newest at pos, written twice so that they lie in one piece.
+	history [2][subbands][16]float32
+	pos     [2]int
+	parity  int // of the slot to come
 }
 
-func antialias(xr *[granuleLines]float32) {
-	for edge := slots; edge < granuleLines; edge += slots {
+// antialias runs the butterflies of the subband edges below end.
+func antialias(xr *[granuleLines]float32, end int) {
+	for edge := slots; edge < min(end, granuleLines); edge += slots {
+		a := (*[16]float32)(xr[edge-8:])
 		for i := range 8 {
-			lo, hi := xr[edge-1-i], xr[edge+i]
-			xr[edge-1-i] = lo*aliasCS[i] - hi*aliasCA[i]
-			xr[edge+i] = hi*aliasCS[i] + lo*aliasCA[i]
+			lo, hi := a[7-i], a[8+i]
+			a[7-i] = lo*aliasCS[i] - hi*aliasCA[i]
+			a[8+i] = hi*aliasCS[i] + lo*aliasCA[i]
 		}
+	}
+}
+
+// long turns the 18 lines of a subband into 18 samples through the 36 point
+// IMDCT: of its outputs, n < 9 are u[n+9], the next 18 are -u[26-n] and the
+// rest -u[n-27], u being the cosine transform of the lines.
+func long(out, overlap, lines *[slots]float32, w *[36]float32) {
+	var u [slots]float32
+	dct18(&u, lines)
+	for i := range 9 {
+		out[i] = overlap[i] + u[9+i]*w[i]
+		out[9+i] = overlap[9+i] - u[17-i]*w[9+i]
+		overlap[i] = -u[8-i] * w[18+i]
+		overlap[9+i] = -u[i] * w[27+i]
+	}
+}
+
+// short does the same for the three short blocks of a subband, whose lines are
+// interleaved: 12 point IMDCTs, overlapped by half.
+func short(out, overlap, lines *[slots]float32) {
+	var y [36]float32
+	for w := range 3 {
+		var u [6]float32
+		dct6(&u, lines, w)
+		at := (*[12]float32)(y[6+6*w:])
+		for i := range 3 {
+			at[i] += u[3+i] * shortWindow[i]
+			at[3+i] -= u[5-i] * shortWindow[3+i]
+			at[6+i] -= u[2-i] * shortWindow[6+i]
+			at[9+i] -= u[i] * shortWindow[9+i]
+		}
+	}
+	for i := range out {
+		out[i] = overlap[i] + y[i]
+		overlap[i] = y[slots+i]
+	}
+}
+
+// The rotations of dct6 before and after its transform of three points.
+var dct6Pre, dct6Post = func() (pre, post [3][2]float32) {
+	for n := range pre {
+		s, c := math.Sincos(math.Pi * (float64(n) + 0.25) / 6)
+		pre[n] = [2]float32{float32(c), float32(s)}
+		s, c = math.Sincos(math.Pi * float64(n) / 6)
+		post[n] = [2]float32{float32(c), float32(s)}
+	}
+	return pre, post
+}()
+
+// dct6 is X[n] = sum x[k] cos(pi (2n+1) (2k+1) / 24) of the values
+// x[k] = lines[3k+w].
+func dct6(out *[6]float32, lines *[slots]float32, w int) {
+	var r, i [3]float32
+	for n := range r {
+		a, b := lines[6*n+w], lines[15-6*n+w]
+		c, s := dct6Pre[n][0], dct6Pre[n][1]
+		r[n], i[n] = a*c+b*s, b*c-a*s
+	}
+	const half3 = 0.8660254037844386
+	sr, si := r[1]+r[2], i[1]+i[2]
+	ur, ui := (r[1]-r[2])*half3, (i[1]-i[2])*half3
+	tr, ti := r[0]-0.5*sr, i[0]-0.5*si
+	zr := [3]float32{r[0] + sr, tr + ui, tr - ui}
+	zi := [3]float32{i[0] + si, ti - ur, ti + ur}
+	for k := range zr {
+		c, s := dct6Post[k][0], dct6Post[k][1]
+		out[2*k] = zr[k]*c + zi[k]*s
+		out[5-2*k] = zr[k]*s - zi[k]*c
 	}
 }
 
 // hybrid turns the lines of one granule into 576 samples in out.
 func (s *synthState) hybrid(h Header, c *channelInfo, xr *[granuleLines]float32, out []float32) {
-	long := subbands
+	// The subbands above the last line that is not zero only play out what is
+	// left from the last granule.
+	lines := granuleLines
+	for lines > 0 && xr[lines-1] == 0 {
+		lines--
+	}
+	longEnd := subbands
 	if c.blockType == 2 {
-		long = 0
+		longEnd = 0
 		if c.mixed {
-			long = 2
+			longEnd = 2
 			if h.SampleRate == 8000 {
-				long = 4
+				longEnd = 4
 			}
 		}
-	} else {
+	} else if lines > 0 {
 		// Mixed blocks have no butterflies; all other long blocks have all.
-		antialias(xr)
+		// They carry lines up to eight places over an edge.
+		antialias(xr, lines+8)
+		lines = min(lines+8, granuleLines)
 	}
+	used := (lines + slots - 1) / slots
 	var sub [slots][subbands]float32
 	for sb := range subbands {
-		in := (*[slots]float32)(xr[sb*slots:])
-		var y [36]float32
-		if sb < long {
+		var y [slots]float32
+		overlap := &s.overlap[sb]
+		switch in := (*[slots]float32)(xr[sb*slots:]); {
+		case sb >= used:
+			y, *overlap = *overlap, y
+		case sb < longEnd:
 			window := c.blockType
 			if c.mixed && sb < 4 && (sb < 2 || h.SampleRate == 8000) {
 				window = 0
 			}
-			for i := range y {
-				var sum float32
-				for k, v := range in {
-					sum += v * imdctLong[window][i][k]
-				}
-				y[i] = sum
-			}
-		} else {
-			for w := range 3 {
-				for i := range 12 {
-					var sum float32
-					for k := range 6 {
-						sum += in[3*k+w] * imdctShort[i][k]
-					}
-					y[6+6*w+i] += sum
-				}
+			long(&y, overlap, in, &longWindows[window&3])
+		default:
+			short(&y, overlap, in)
+		}
+		// Undo the frequency inversion of the polyphase filter bank.
+		if sb&1 != 0 {
+			for t := 1; t < slots; t += 2 {
+				y[t] = -y[t]
 			}
 		}
-		for t := range slots {
-			v := y[t] + s.overlap[sb][t]
-			s.overlap[sb][t] = y[slots+t]
-			// Undo the frequency inversion of the polyphase filter bank.
-			if sb&t&1 != 0 {
-				v = -v
-			}
+		for t, v := range y {
 			sub[t][sb] = v
 		}
 	}
@@ -166,30 +213,45 @@ func (s *synthState) hybrid(h Header, c *channelInfo, xr *[granuleLines]float32,
 
 // polyphase is the synthesis subband filter, ISO/IEC 11172-3 figure A.2: one
 // sample of each subband in, 32 samples of audio out.
+//
+// The figure's vector V[i] = sum in[k] cos((16+i)(2k+1) pi/64), 0 <= i < 64,
+// is by the symmetries of the cosine the 32 point DCT X of the samples:
+// X[16+i] for i < 16, zero at 16, -X[48-i] up to 47 and -X[i-48] above. Only X
+// is kept. The output j is the sum over the eight pairs of slots of
+// V[j] D[64i+j] of the newer and V[32+j] D[64i+32+j] of the older, and outputs
+// j and 32-j read the same two values of X.
 func (s *synthState) polyphase(in, out *[subbands]float32) {
-	// V[i] = sum in[k] cos((16+i)(2k+1) pi/64), 0 <= i < 64, which the
-	// symmetries of the cosine give from a 32-point DCT.
-	var x, tmp [subbands]float32
-	x = *in
-	dct(x[:], tmp[:], dctTwiddle[:])
-	s.offset = (s.offset - 64) & 1023
-	v := (*[64]float32)(s.v[s.offset:])
-	for i := range 16 {
-		v[i] = x[16+i]
-		v[48+i] = -x[i]
+	var x [subbands]float32
+	dct32(&x, in)
+
+	p := s.parity & 1
+	s.parity = p ^ 1
+	at := (s.pos[p] - 1) & 7
+	s.pos[p] = at
+	for k, v := range x {
+		h := &s.history[p][k]
+		h[at], h[at+8] = v, v
 	}
-	v[16] = 0
-	for i := 17; i < 48; i++ {
-		v[i] = -x[48-i]
-	}
-	*out = [subbands]float32{}
-	for i := range 8 {
-		a := (*[subbands]float32)(s.v[(s.offset+128*i)&1023:])
-		b := (*[subbands]float32)(s.v[(s.offset+128*i+96)&1023:])
-		da := (*[subbands]float32)(windowD[64*i:])
-		db := (*[subbands]float32)(windowD[64*i+32:])
-		for j := range out {
-			out[j] += a[j]*da[j] + b[j]*db[j]
+
+	newer, older := &s.history[p], &s.history[p^1]
+	before := s.pos[p^1] & 7
+	for j := 1; j < 16; j++ {
+		a := (*[8]float32)(newer[(16+j)&31][at:])
+		b := (*[8]float32)(older[(16-j)&31][before:])
+		var low, high float32
+		for i, t := range &synthTaps[j&15] {
+			low += a[i]*t[0] - b[i]*t[1]
+			high -= a[i]*t[2] + b[i]*t[3]
 		}
+		out[j&31], out[(32-j)&31] = low, high
 	}
+	a := (*[8]float32)(newer[16][at:])
+	b := (*[8]float32)(older[16][before:])
+	c := (*[8]float32)(older[0][before:])
+	var first, middle float32
+	for i, t := range &synthEnds {
+		first += a[i]*t[0] - b[i]*t[1]
+		middle -= c[i] * t[2]
+	}
+	out[0], out[16] = first, middle
 }
