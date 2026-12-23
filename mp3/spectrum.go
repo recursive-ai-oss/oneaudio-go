@@ -181,30 +181,16 @@ func (d *Decoder) huffman(r *bitReader, h Header, end int, c *channelInfo, b *ba
 			}
 			continue
 		}
-		for ; i < limit; i += 2 {
-			v := t.table.decode(r)
-			for k, x := range [2]int32{int32(v >> 8), int32(v & 0xff)} {
-				if x == 15 && t.linbits > 0 {
-					x += int32(r.read(t.linbits))
-				}
-				if x != 0 && r.read(1) == 1 {
-					x = -x
-				}
-				is[i+k] = x
-			}
+		if i < limit {
+			n := (limit - i + 1) &^ 1
+			t.pairs(r, is[i:i+n])
+			i += n
 		}
 	}
 	// count1: quadruples until the bits of the granule are used up.
 	quad := countTables[c.count1Table]
 	for r.pos < end && i+4 <= granuleLines {
-		v := quad.decode(r)
-		for k := range 4 {
-			x := int32(v >> (3 - k) & 1)
-			if x != 0 && r.read(1) == 1 {
-				x = -1
-			}
-			is[i+k] = x
-		}
+		quad.four(r, (*[4]int32)(is[i:]))
 		if r.pos > end {
 			break // stuffing that looked like a code
 		}
@@ -217,12 +203,21 @@ func (d *Decoder) huffman(r *bitReader, h Header, end int, c *channelInfo, b *ba
 	return i
 }
 
-// pow43 is n^(4/3) for every magnitude the Huffman data can give.
-var pow43 [15 + 1<<13]float32
+var (
+	// pow43 is n^(4/3), for every magnitude the Huffman data can give and on
+	// to a power of two.
+	pow43 [1 << 14]float32
+	// quarterPowers holds 2^(e/4) at e+400, for every exponent the gains of
+	// ISO/IEC 11172-3 2.4.3.4 and 13818-3 can add up to.
+	quarterPowers [512]float32
+)
 
 func init() {
 	for i := range pow43 {
 		pow43[i] = float32(math.Pow(float64(i), 4.0/3))
+	}
+	for i := range quarterPowers {
+		quarterPowers[i] = float32(math.Pow(2, float64(i-400)/4))
 	}
 }
 
@@ -239,16 +234,20 @@ func (d *Decoder) requantize(c *channelInfo, b *bandList, ch, n int) {
 			s += int(pretab[band])
 		}
 		e -= s << (1 + c.scalefacScale)
-		gain := float32(math.Pow(2, float64(e)/4))
-		for i := b.start[band]; i < min(b.start[band+1], n); i++ {
-			if v := is[i]; v >= 0 {
-				xr[i] = pow43[v] * gain
-			} else {
-				xr[i] = -pow43[-v] * gain
-			}
-		}
+		from, to := b.start[band], min(b.start[band+1], n)
+		scaleLines(xr[from:to], is[from:to], quarterPowers[(e+400)&511])
 	}
 	clear(xr[n:])
+}
+
+// scaleLines sets x to sign(v) * |v|^(4/3) * gain.
+func scaleLines(x []float32, lines []int32, gain float32) {
+	x = x[:len(lines)]
+	for i, v := range lines {
+		sign := v >> 31
+		m := pow43[uint32((v^sign)-sign)&(1<<14-1)]
+		x[i] = math.Float32frombits(math.Float32bits(m)^uint32(v)&(1<<31)) * gain
+	}
 }
 
 // stereo turns mid/side and intensity coded lines into left and right, ISO/IEC

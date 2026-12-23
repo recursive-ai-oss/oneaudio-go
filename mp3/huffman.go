@@ -45,15 +45,64 @@ func newHuffTable(codes []uint32, symbol func(int) uint32) huffTable {
 	return t
 }
 
-func (t huffTable) decode(r *bitReader) uint32 {
-	w := r.peek(24)
-	e := t[w>>(24-rootBits)]
+// lookup returns the symbol of the code at the top of w and its length.
+func (t huffTable) lookup(w uint64) (symbol, length uint32) {
+	e := t[w>>(64-rootBits)]
 	if e&(1<<31) != 0 {
-		n := int(e >> 24 & 0x7f)
-		e = t[int(e&0xffffff)+int(w>>(24-rootBits-n))&(1<<n-1)]
+		n := e >> 24 & 0x7f
+		e = t[int(e&0xffffff)+int(w<<rootBits>>((64-n)&63))]
 	}
-	r.pos += int(e >> 16)
-	return e & 0xffff
+	return e & 0xffff, e >> 16
+}
+
+// signed gives the magnitude m the sign that the top bit of w holds, and passes
+// that bit if there is one: a zero has none. It has no branches, as signs are
+// as good as random.
+func signed(m int32, w uint64) (value int32, rest uint64, used int) {
+	negative := int32(int64(w) >> 63)
+	used = int(uint32(-m) >> 31)
+	return (m ^ negative) - negative, w << (used & 1), used
+}
+
+// pairs decodes big_values into is, whose length is even. A code, the two
+// linbits fields and the sign bits are at most 47 bits, so each pair is one read
+// of the data.
+func (t *bigTable) pairs(r *bitReader, is []int32) {
+	table, linbits := t.table, t.linbits
+	for ; len(is) >= 2; is = is[2:] {
+		w := r.window()
+		v, n := table.lookup(w)
+		w <<= n & 63
+		used := int(n)
+		x, y := int32(v>>8), int32(v&0xff)
+		if x == 15 && linbits > 0 {
+			x += int32(w >> ((64 - linbits) & 63))
+			w <<= linbits & 63
+			used += linbits
+		}
+		x, w, nx := signed(x, w)
+		if y == 15 && linbits > 0 {
+			y += int32(w >> ((64 - linbits) & 63))
+			w <<= linbits & 63
+			used += linbits
+		}
+		y, _, ny := signed(y, w)
+		is[0], is[1] = x, y
+		r.pos += used + nx + ny
+	}
+}
+
+// four decodes one quadruple of count1.
+func (t huffTable) four(r *bitReader, is *[4]int32) {
+	w := r.window()
+	v, n := t.lookup(w)
+	w <<= n & 63
+	a, w, na := signed(int32(v>>3&1), w)
+	b, w, nb := signed(int32(v>>2&1), w)
+	c, w, nc := signed(int32(v>>1&1), w)
+	d, _, nd := signed(int32(v&1), w)
+	is[0], is[1], is[2], is[3] = a, b, c, d
+	r.pos += int(n) + na + nb + nc + nd
 }
 
 // bigTable is one value of table_select: a code table and its linbits.

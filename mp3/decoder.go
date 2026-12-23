@@ -124,9 +124,11 @@ func (d *Decoder) Decode(packet []byte, dst []float32) (frames int, err error) {
 			dst[i] = (d.pcm[0][i] + d.pcm[1][i]) / 2
 		}
 	default:
-		right := &d.pcm[h.Channels()-1]
-		for i := range n {
-			dst[2*i], dst[2*i+1] = d.pcm[0][i], right[i]
+		left, right := d.pcm[0][:n], d.pcm[h.Channels()-1][:n]
+		right = right[:len(left)]
+		for i, v := range left {
+			p := dst[2*i : 2*i+2 : 2*i+2]
+			p[0], p[1] = v, right[i]
 		}
 	}
 	return n, nil
