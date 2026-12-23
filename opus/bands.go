@@ -3,7 +3,10 @@ package opus
 // The CELT band shapes: pulse vectors, splitting, folding and stereo
 // (RFC 6716 4.3.4), with the folding correction of RFC 8251 section 9.
 
-import "math"
+import (
+	"math"
+	"math/bits"
+)
 
 const (
 	celtBands    = 21
@@ -204,6 +207,16 @@ func rotate(x []float32, stride int, c, s float32) {
 	}
 }
 
+// cosSin is the cosine and sine of x, from 0 to pi/4, to about 1e-10, which is
+// far finer than the float32 they become: their Taylor series, without the
+// range reduction of math.Cos.
+func cosSin(x float64) (c, s float32) {
+	z := x * x
+	c = float32(1 + z*(-1.0/2+z*(1.0/24+z*(-1.0/720+z*(1.0/40320+z*(-1.0/3628800))))))
+	s = float32(x * (1 + z*(-1.0/6+z*(1.0/120+z*(-1.0/5040+z*(1.0/362880+z*(-1.0/39916800)))))))
+	return c, s
+}
+
 // unspread undoes the encoder's spreading (RFC 6716 4.3.4.3).
 func unspread(x []float32, stride, k, spread int) {
 	n := len(x)
@@ -213,8 +226,7 @@ func unspread(x []float32, stride, k, spread int) {
 	factor := [3]int{15, 10, 5}[spread-1]
 	gain := float32(n) / float32(n+factor*k)
 	theta := 0.5 * gain * gain
-	c := float32(math.Cos(0.5 * math.Pi * float64(theta)))
-	s := float32(math.Cos(0.5 * math.Pi * float64(1-theta)))
+	c, s := cosSin(0.5 * math.Pi * float64(theta))
 	stride2 := 0
 	if n >= 8*stride {
 		stride2 = 1
@@ -258,19 +270,26 @@ func haar(x []float32, n0, stride int) {
 }
 
 // reorder moves between the interleaved and the per-block order of a band.
-func reorder(x []float32, n0, stride int, hadamard, interleave bool) {
-	var tmp [maxBandWidth]float32
+func reorder(tmp *[256]float32, x []float32, n0, stride int, hadamard, interleave bool) {
 	n := n0 * stride
 	for i := range stride {
 		row := i
 		if hadamard {
 			row = celtOrdery[stride-2+i]
 		}
-		for j := range n0 {
-			if interleave {
-				tmp[j*stride+i] = x[row*n0+j]
-			} else {
-				tmp[row*n0+j] = x[j*stride+i]
+		// A band holds at most maxBandWidth values, so the masks change
+		// no index.
+		if interleave {
+			at := i
+			for _, v := range x[row*n0:][:n0] {
+				tmp[at&0xff] = v
+				at += stride
+			}
+		} else {
+			at := i
+			for j := range n0 {
+				tmp[(row*n0+j)&0xff] = x[at]
+				at += stride
 			}
 		}
 	}
@@ -378,6 +397,7 @@ type bandDecoder struct {
 	tfChange  int
 	remaining int // bits left, in eighths
 	seed      uint32
+	order     [256]float32 // scratch of reorder
 }
 
 // quant decodes one band, or one half of a split band, into x (and y for
@@ -398,7 +418,9 @@ func (q *bandDecoder) quant(x, y []float32, b, blocks int, lowband []float32, lm
 	inv := false
 	var mid, side float32
 	cm := 0
-	nb /= blocks
+	// blocks is a power of two, and a shift takes a fraction of the time of a
+	// division.
+	nb >>= bits.TrailingZeros(uint(blocks)) & 31
 	nb0 := nb
 
 	if n == 1 {
@@ -457,7 +479,7 @@ func (q *bandDecoder) quant(x, y []float32, b, blocks int, lowband []float32, lm
 		b0 = blocks
 		nb0 = nb
 		if b0 > 1 && lowband != nil {
-			reorder(lowband, nb>>recombine, b0<<recombine, long, false)
+			reorder(&q.order, lowband, nb>>recombine, b0<<recombine, long, false)
 		}
 	}
 
@@ -649,7 +671,7 @@ func (q *bandDecoder) quant(x, y []float32, b, blocks int, lowband []float32, lm
 		// x was not narrowed by a split at this level.
 		x = x[:n0]
 		if b0 > 1 {
-			reorder(x, nb>>recombine, b0<<recombine, long, true)
+			reorder(&q.order, x, nb>>recombine, b0<<recombine, long, true)
 		}
 		nb = nb0
 		blocks = b0
@@ -666,14 +688,25 @@ func (q *bandDecoder) quant(x, y []float32, b, blocks int, lowband []float32, lm
 		}
 		blocks <<= recombine
 		if lowbandOut != nil {
-			s := sqrt32(float32(n0))
-			for j, v := range x {
-				lowbandOut[j] = s * v
-			}
+			scale(lowbandOut, x, sqrt32(float32(n0)))
 		}
 		cm &= 1<<blocks - 1
 	}
 	return cm
+}
+
+// scale sets out to s times x, four values at a time.
+func scale(out, x []float32, s float32) {
+	out = out[:len(x)]
+	for len(x) >= 4 && len(out) >= 4 {
+		in, to := (*[4]float32)(x), (*[4]float32)(out)
+		to[0], to[1], to[2], to[3] = s*in[0], s*in[1], s*in[2], s*in[3]
+		x, out = x[4:], out[4:]
+	}
+	out = out[:len(x)]
+	for i, v := range x {
+		out[i] = s * v
+	}
 }
 
 // pulses decodes a band's pulse vector (RFC 6716 4.3.4.2).

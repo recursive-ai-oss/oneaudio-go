@@ -605,7 +605,7 @@ func (s *celtDecoder) allBands(d *rangeDecoder, a *allocation, tfRes *bandInts,
 	norm := s.norm[:celtMaxFrame]
 	norm2 := s.norm[celtMaxFrame:]
 	q := &s.bands
-	*q = bandDecoder{d: d, spread: spread, intensity: a.intensity, seed: s.seed}
+	q.d, q.spread, q.intensity, q.seed = d, spread, a.intensity, s.seed
 	balance := a.balance
 	dual := a.dual
 	lowbandAt := 0
@@ -676,10 +676,14 @@ func (s *celtDecoder) allBands(d *rangeDecoder, a *allocation, tfRes *bandInts,
 		if effective >= 0 {
 			low, low2 = norm[effective:effective+size], norm2[effective:effective+size]
 		}
-		out := norm[first : first+size]
+		// No band folds from the last one, so it is not kept.
+		var out, out2 []float32
+		if i < end-1 {
+			out, out2 = norm[first:first+size], norm2[first:first+size]
+		}
 		if dual {
 			xm = q.quant(x, nil, b/2, blocks, low, lm, out, 0, 1, s.scratch[:], xm)
-			ym = q.quant(y, nil, b/2, blocks, low2, lm, norm2[first:first+size], 0, 1, s.scratch[:], ym)
+			ym = q.quant(y, nil, b/2, blocks, low2, lm, out2, 0, 1, s.scratch[:], ym)
 		} else {
 			xm = q.quant(x, y, b, blocks, low, lm, out, 0, 1, s.scratch[:], xm|ym)
 			ym = xm
