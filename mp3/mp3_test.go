@@ -201,6 +201,7 @@ func TestTagsAndLength(t *testing.T) {
 		"apev1":      {slices.Concat(silent(10), ape(false)), 11520, false},
 		"tag inside": {slices.Concat(silent(5), id3v2, ape(true), silent(5)), 11520, false},
 		"zeros":      {append(silent(10), make([]byte, 3000)...), 11520, false},
+		"long zeros": {append(silent(10), make([]byte, 100000)...), 11520, false},
 		"one frame":  {silent(1), 1152, false},
 	} {
 		s := open(t, c.data, oneaudio.Strict())
@@ -242,7 +243,6 @@ func TestDamage(t *testing.T) {
 		"big_values":    func(f []byte) { f[4+4] = 0xff; f[4+5] = 0xff },
 		"block type 0":  func(f []byte) { f[4+6] |= 0x04 },
 		"part2_3":       func(f []byte) { f[4+2], f[4+3], f[4+9], f[4+10] = 0x0f, 0xff, 0xff, 0xff },
-		"sample rate":   func(f []byte) { f[2] = 0x94 },
 		"cut off frame": nil,
 	} {
 		bad := slices.Clone(frame)
@@ -261,6 +261,64 @@ func TestDamage(t *testing.T) {
 		}
 		if n, err := d.Decode(frame, dst); n != 1152 || err != nil {
 			t.Error(name, "after:", n, err)
+		}
+	}
+}
+
+// Two files of different rates joined end to end play as far as the first goes;
+// a single header with another rate is only damage.
+func TestRateChange(t *testing.T) {
+	other := silent(5)
+	for i := 0; i < len(other); i += 417 {
+		other[i+2] = 0x94 // 48 kHz, 384 bytes
+	}
+	other = slices.Concat(other[:384], other[417:417+384], other[834:834+384])
+	for name, tail := range map[string][]byte{"three frames": other, "one frame": other[:384]} {
+		s := open(t, slices.Concat(silent(10), tail))
+		buf := make([]float32, 4096)
+		total := 0
+		var err error
+		for err == nil {
+			var n int
+			n, err = s.Read(buf)
+			total += n
+		}
+		if total != 11520 || !errors.Is(err, errors.ErrUnsupported) {
+			t.Error(name, total, err)
+		}
+		// A seek past the change succeeds, and reading reports it.
+		if err := s.SeekFrame(20000); err != nil {
+			t.Error(name, "seek:", err)
+		}
+		if n, err := s.Read(buf); n != 0 || !errors.Is(err, errors.ErrUnsupported) {
+			t.Error(name, "after seek:", n, err)
+		}
+	}
+	d := mp3.NewDecoder()
+	dst := make([]float32, 2304)
+	if _, err := d.Decode(silent(1), dst); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Decode(other[:384], dst); !errors.Is(err, errors.ErrUnsupported) {
+		t.Error("packet:", err)
+	}
+}
+
+// Zeros appended to a tagged file do not undo the trimming of its end.
+func TestPaddedTaggedFile(t *testing.T) {
+	tagged := infoFrame(10, 576, 1000)
+	binary.BigEndian.PutUint32(tagged[40:], 3) // the frame and byte counts follow
+	copy(tagged[48:], binary.BigEndian.AppendUint32(nil, 11*417))
+	copy(tagged[52:], "LAME3.100")
+	copy(tagged[73:], []byte{576 >> 4, 576&15<<4 | 1000>>8, 1000 & 255})
+	for _, padding := range []int{2000, 100000} {
+		s := open(t, slices.Concat(tagged, silent(10), make([]byte, padding)), oneaudio.Strict())
+		const want = 11520 - 576 - 1000
+		if got := readAll(t, s, 4096); len(got) != 2*want {
+			t.Error(padding, "read", len(got)/2)
+		}
+		if n, exact := s.Len(); n != want || !exact {
+			t.Error(padding, "Len", n, exact)
 		}
 	}
 }
@@ -434,6 +492,10 @@ func FuzzOpen(f *testing.F) {
 		f.Add(data[:min(len(data), 1500)], int64(1000))
 	}
 	f.Add(append(infoFrame(3, 576, 1000), silent(3)...), int64(7))
+	other := silent(3)
+	other[2], other[417+2], other[834+2] = 0x94, 0x94, 0x94 // 48 kHz
+	f.Add(append(silent(3), other...), int64(2000))
+	f.Add(append(silent(3), make([]byte, 20000)...), int64(2000))
 	f.Fuzz(func(t *testing.T, data []byte, seek int64) {
 		s, err := oneaudio.Open(bytes.NewReader(data))
 		if err != nil {

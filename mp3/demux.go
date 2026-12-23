@@ -3,6 +3,7 @@ package mp3
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"io"
 
 	"recursiveai.org/go/oneaudio/internal/core"
@@ -30,6 +31,7 @@ const (
 	indexStep  = 32              // frames between the entries of the seek index
 	maxLost    = 64              // the longest run of damaged frames given silence
 	ringSize   = 128             // frames a seek can back up over
+	maxPadding = 1 << 20         // the most zeros looked through as padding
 )
 
 // stream is what the frames of one file have in common.
@@ -191,6 +193,34 @@ func sniff(head []byte) core.Match {
 	return core.NoMatch
 }
 
+// changed returns the sample rate of the frames at the start of b, rest bytes
+// from the end, if they are of another rate than the stream's: several that
+// follow one another, or all that is left. It returns 0 otherwise, as for a
+// single damaged header.
+func (s *stream) changed(b []byte, rest int64) int {
+	h, ok := parseHeader(b)
+	if !ok || h.SampleRate == s.ref.SampleRate {
+		return 0
+	}
+	other := stream{ref: h}
+	if h.Bitrate == 0 {
+		if other.free = freeLength(h, b, int64(len(b)) == rest); other.free == 0 {
+			return 0
+		}
+	}
+	for q, n := 0, 0; q < len(b); {
+		_, size, ok := other.frame(b[q:])
+		if !ok {
+			return 0
+		}
+		q += size
+		if n++; n == 3 || int64(q) == rest {
+			return h.SampleRate
+		}
+	}
+	return 0
+}
+
 // tag is what the information frame at the head of a file records.
 type tag struct {
 	xing           bool  // a Xing or Info tag, as opposed to VBRI
@@ -337,7 +367,9 @@ func (d *demuxer) window(off int64) ([]byte, error) {
 
 // find locates the next frame from d.off, passing over tags and damage. At the
 // end it returns io.EOF, with damaged set if what was left was not a tag. It
-// moves d.off to the frame.
+// moves d.off to the frame. Frames of another sample rate, as where two files
+// have been joined, give an error wrapping errors.ErrUnsupported and leave
+// d.off before them.
 func (d *demuxer) find() (f found, err error) {
 	for d.off < d.end {
 		b, err := d.window(d.off)
@@ -351,6 +383,21 @@ func (d *demuxer) find() (f found, err error) {
 		if n := tagLength(b, rest); n > 0 {
 			d.off += min(n, rest)
 			continue
+		}
+		// Padding longer than the window shows.
+		if len(b) > 0 && b[0] == 0 {
+			if padding, err := d.zeros(d.off); err != nil {
+				return f, err
+			} else if padding {
+				d.off = d.end
+				continue
+			}
+			if b, err = d.window(d.off); err != nil {
+				return f, err
+			}
+		}
+		if rate := d.changed(b, rest); rate != 0 {
+			return f, core.Errorf(errors.ErrUnsupported, core.MP3, d.off, "sample rate changes to %d Hz", rate)
 		}
 		// Lost sync: search for a frame that another one follows.
 		f.damaged = true
@@ -442,8 +489,8 @@ func (d *demuxer) SeekTo(pos int64) error {
 	count := 0
 	for {
 		f, err := d.find()
-		if err == io.EOF {
-			return nil
+		if err == io.EOF || errors.Is(err, errors.ErrUnsupported) {
+			return nil // Next reports a change of rate
 		}
 		if err != nil {
 			return err
@@ -477,6 +524,27 @@ func (d *demuxer) SeekTo(pos int64) error {
 
 // Length implements core.Demuxer.
 func (d *demuxer) Length() (int64, bool) { return d.length, d.exact }
+
+// zeros reports whether there is nothing but zeros from off to the end of the
+// audio. It gives up, with false, beyond maxPadding bytes.
+func (d *demuxer) zeros(off int64) (bool, error) {
+	if off < 0 || d.end-off > maxPadding {
+		return false, nil
+	}
+	for off < d.end {
+		b, err := d.window(off)
+		if err != nil || len(b) == 0 {
+			return false, err
+		}
+		for _, c := range b {
+			if c != 0 {
+				return false, nil
+			}
+		}
+		off += int64(len(b))
+	}
+	return true, nil
+}
 
 // trimTags moves d.end back over the tags at the end of the file.
 func (d *demuxer) trimTags(start int64) error {
@@ -585,6 +653,12 @@ func open(r io.ReadSeeker, start int64, o core.Options) (core.Demuxer, core.Deco
 				// A file longer than the tag says, as joined files are, is
 				// not to be cut short.
 				d.exact = taggedBytes < 0 || d.end-d.off <= taggedBytes+int64(2*size)
+				if !d.exact {
+					// Zeros after the tagged bytes are padding, not audio.
+					if d.exact, err = d.zeros(d.off + taggedBytes); err != nil {
+						return nil, nil, err
+					}
+				}
 			}
 			d.off += int64(size)
 			if next, err := d.window(d.off); err != nil {
