@@ -21,12 +21,15 @@ type celtDecoder struct {
 	streamChannels int
 	start, end     int // coded bands
 
-	seed                uint32
-	period, periodOld   int
-	gain, gainOld       float32
-	tapset, tapsetOld   int
-	deemph              [2]float32
-	history             [2][celtHistory + celtOverlap]float32
+	seed              uint32
+	period, periodOld int
+	gain, gainOld     float32
+	tapset, tapsetOld int
+	deemph            [2]float32
+	// Each channel's history is the window of ring that starts at at, so that
+	// most frames move it forward instead of moving the samples down.
+	ring                [2][2*celtHistory + celtOverlap]float32
+	at                  int
 	lpc                 [2][lpcOrder]float32
 	energy, logE, logE2 bandEnergy
 	background          bandEnergy
@@ -37,9 +40,8 @@ type celtDecoder struct {
 	x, freq [2 * celtMaxFrame]float32
 	norm    [2 * celtMaxFrame]float32
 	scratch [maxBandWidth]float32
-	work    [maxFFT]cpx
+	work    [fftRoom]cpx
 	folded  [celtMaxFrame]float32
-	block   [celtMaxFrame + celtOverlap]float32
 	exc     [maxPeriod]float32
 	e       [celtMaxFrame + 2*celtOverlap]float32
 	pitch   [celtHistory / 2]float32
@@ -54,25 +56,39 @@ func (s *celtDecoder) reset() {
 	}
 }
 
-// inverse runs the inverse MDCT of channel c's spectrum and overlaps it into
-// out, which holds a frame and, after it, the tail for the next.
+// history is channel c's last celtHistory samples and the tail that overlaps
+// the next frame.
+func (s *celtDecoder) history(c int) *[celtHistory + celtOverlap]float32 {
+	return (*[celtHistory + celtOverlap]float32)(s.ring[c][s.at:])
+}
+
+// advance drops the oldest n samples of both channels' history. The tail of
+// the last frame, which followed the history, is then its newest part, where
+// the next frame's transform overlaps it; the samples after it are to be
+// written.
+func (s *celtDecoder) advance(n int) {
+	if s.at+n <= celtHistory {
+		s.at += n
+		return
+	}
+	for c := range s.channels {
+		copy(s.ring[c][:], s.history(c)[n:])
+	}
+	s.at = 0
+}
+
+// inverse runs the inverse MDCT of a channel's spectrum into out, which starts
+// with the tail of the last frame and ends with the tail for the next.
 func (s *celtDecoder) inverse(freq []float32, out []float32, transient bool, lm int) {
 	n := celtShort << lm
 	blocks, t, size := 1, mdcts[lm], n
 	if transient {
 		blocks, t, size = 1<<lm, mdcts[0], celtShort
 	}
-	x := s.block[:n+celtOverlap]
-	clear(x[:celtOverlap])
+	out = out[:n+celtOverlap]
 	for b := range blocks {
-		t.backward(x[size*b:], freq[b:], blocks, &s.work, &s.folded)
+		t.backward(out[size*b:], freq[b:], blocks, &s.work, &s.folded)
 	}
-	for j := range celtOverlap {
-		out[j] = x[j] + out[n+j]
-	}
-	// out[n:] held the previous tail, which now lies before the new one.
-	copy(out[celtOverlap:n], x[celtOverlap:n])
-	copy(out[n:n+celtOverlap], x[n:])
 }
 
 var combGains = [3][3]float32{
@@ -145,29 +161,42 @@ func comb(y []float32, buf []float32, at, t0, t1, n int, g0, g1 float32, tap0, t
 	}
 }
 
-// emit de-emphasises the newest n samples of each channel into pcm.
+// emit de-emphasises the newest n samples of each channel, an even number,
+// into pcm.
+//
+// The filter is y[i] = x[i] + p*y[i-1], with the state m = p*y[i-1] taken two
+// samples at a time: the next state is p*p*m plus a part that needs only the
+// input, so that each pair of samples waits for one multiplication and one
+// addition of the pair before it, not two of each.
 func (s *celtDecoder) emit(pcm []float32, n int) {
 	const scale = 1.0 / 32768
-	left := s.history[0][celtHistory-n : celtHistory]
+	const p, pp = preemphasis, preemphasis * preemphasis
+	left := s.history(0)[celtHistory-n : celtHistory]
 	if s.channels == 2 {
-		right := s.history[1][celtHistory-n:][:len(left)]
+		right := s.history(1)[celtHistory-n:][:len(left)]
 		pcm = pcm[:2*len(left)]
 		l, r := s.deemph[0], s.deemph[1]
-		for j, x := range left {
-			a, b := x+l, right[j]+r
-			l, r = preemphasis*a, preemphasis*b
-			out := (*[2]float32)(pcm[2*j:])
-			out[0], out[1] = a*scale, b*scale
+		for len(left) >= 2 && len(right) >= 2 && len(pcm) >= 4 {
+			x0, x1, y0, y1 := left[0], left[1], right[0], right[1]
+			a, c := x0+l, y0+r
+			out := (*[4]float32)(pcm)
+			out[0], out[1] = a*scale, c*scale
+			out[2], out[3] = (x1+p*a)*scale, (y1+p*c)*scale
+			l = pp*l + (pp*x0 + p*x1)
+			r = pp*r + (pp*y0 + p*y1)
+			left, right, pcm = left[2:], right[2:], pcm[4:]
 		}
 		s.deemph = [2]float32{flush(l), flush(r)}
 		return
 	}
 	pcm = pcm[:len(left)]
 	m := s.deemph[0]
-	for j, x := range left {
-		t := x + m
-		m = preemphasis * t
-		pcm[j] = t * scale
+	for len(left) >= 2 && len(pcm) >= 2 {
+		x0, x1 := left[0], left[1]
+		a := x0 + m
+		pcm[0], pcm[1] = a*scale, (x1+p*a)*scale
+		m = pp*m + (pp*x0 + p*x1)
+		left, pcm = left[2:], pcm[2:]
 	}
 	s.deemph[0] = flush(m)
 }
@@ -248,7 +277,11 @@ func (s *celtDecoder) conceal(pcm []float32, lm int) {
 			freq := s.freq[c*n : (c+1)*n]
 			s.denormalize(freq, s.x[c*n:], amp[c*celtBands:], 1<<lm)
 			clear(freq[:int(celtEBands[s.start])<<lm])
-			s.inverse(freq, s.history[c][celtHistory-n:], false, lm)
+			// Nothing moves here: the tail is brought to where the frame
+			// starts.
+			h := s.history(c)
+			copy(h[celtHistory-n:][:celtOverlap], h[celtHistory:])
+			s.inverse(freq, h[celtHistory-n:], false, lm)
 		}
 	} else {
 		s.concealPitch(n)
@@ -274,7 +307,7 @@ func (s *celtDecoder) concealPitch(n int) {
 	pitch = max(combMinPeriod, min(pitch, maxPeriod))
 	const ov = celtOverlap
 	for c := range s.channels {
-		mem := &s.history[c]
+		mem := s.history(c)
 		out := mem[celtHistory-maxPeriod:]
 		exc := s.exc[:]
 		copy(exc, out[:maxPeriod])
@@ -494,9 +527,7 @@ func (s *celtDecoder) decodeFrame(d *rangeDecoder, pcm []float32, n int) {
 	for ch := range c {
 		s.denormalize(s.freq[ch*n:(ch+1)*n], s.x[ch*n:], amp[ch*celtBands:], m)
 	}
-	for ch := range cc {
-		copy(s.history[ch][:celtHistory-n], s.history[ch][n:celtHistory])
-	}
+	s.advance(n)
 	for ch := range c {
 		clear(s.freq[ch*n : ch*n+m*int(celtEBands[start])])
 	}
@@ -508,16 +539,15 @@ func (s *celtDecoder) decodeFrame(d *rangeDecoder, pcm []float32, n int) {
 			s.freq[i] = 0.5 * (s.freq[i] + s.freq[n+i])
 		}
 	}
-	// The tail of the last frame sits at celtHistory, past the samples just
-	// shifted, and overlaps the start of this one.
+	// The tail of the last frame overlaps the start of this one.
 	for ch := range cc {
-		s.inverse(s.freq[ch*n:(ch+1)*n], s.history[ch][celtHistory-n:], transient != 0, lm)
+		s.inverse(s.freq[ch*n:(ch+1)*n], s.history(ch)[celtHistory-n:], transient != 0, lm)
 	}
 
 	for ch := range cc {
 		s.period = max(s.period, combMinPeriod)
 		s.periodOld = max(s.periodOld, combMinPeriod)
-		buf := s.history[ch][:]
+		buf := s.history(ch)[:]
 		at := celtHistory - n
 		// The filter is recursive, so it runs in place.
 		comb(buf[at:], buf, at, s.periodOld, s.period, celtShort, s.gainOld, s.gain, s.tapsetOld, s.tapset, celtOverlap)

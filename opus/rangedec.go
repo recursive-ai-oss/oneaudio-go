@@ -124,6 +124,21 @@ func (d *rangeDecoder) binary(f uint8) bool {
 	return one
 }
 
+// signed decodes a sign as binary does, and returns v when it is the second
+// symbol and -v when it is the first. Signs are coin tosses, so this takes no
+// branch on them.
+func (d *rangeDecoder) signed(v int32, f uint8) int32 {
+	s := (d.rng >> 8) * uint32(f)
+	rest, below := bits.Sub32(d.val, s, 0)
+	one := -below // all ones for the second symbol
+	d.val = rest + s&one
+	other := d.rng - s
+	d.rng = other ^ (other^s)&one
+	d.normalize()
+	neg := int32(^one)
+	return (v ^ neg) - neg
+}
+
 // uint decodes a number below ft, which is at least 2 (RFC 6716 4.1.5).
 func (d *rangeDecoder) uint(ft uint32) uint32 {
 	ft--
@@ -169,14 +184,38 @@ func (d *rangeDecoder) tell() int { return d.total - bits.Len32(d.rng) }
 func (d *rangeDecoder) tellFrac() int {
 	l := bits.Len32(d.rng)
 	r := d.rng >> (l - 16)
+	// The top bits of r give the eighth, or the one before it.
+	b := r>>12 - 8
+	if r >= fracBounds[b&7] {
+		b++
+	}
+	return d.total<<bitRes - (l<<bitRes + int(b))
+}
+
+// log2Eighths is the three bits of fraction that RFC 6716 4.1.6 takes from a
+// 16-bit r by squaring it three times.
+func log2Eighths(r uint32) (l int) {
 	for range bitRes {
 		r = r * r >> 15
 		b := r >> 16
 		l = l<<1 | int(b)
 		r >>= b
 	}
-	return d.total<<bitRes - l
+	return l
 }
+
+// fracBounds holds, for each eighth of the range of r, the value from which
+// log2Eighths is the next one up.
+var fracBounds = func() (t [8]uint32) {
+	for i := range t {
+		r := uint32(8+i) << 12
+		for r < uint32(9+i)<<12 && log2Eighths(r) <= i {
+			r++
+		}
+		t[i] = r
+	}
+	return t
+}()
 
 // laplace decodes a value with the two-sided geometric model of the CELT coarse
 // energy (RFC 6716 4.3.2.1); fs is the frequency of zero and decay the ratio of

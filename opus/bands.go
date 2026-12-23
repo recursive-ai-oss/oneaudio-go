@@ -142,15 +142,21 @@ func rotate(x []float32, stride int, c, s float32) {
 		x[0] = b
 		return
 	}
-	for i := 0; i < n-stride; i++ {
-		a, b := x[i], x[i+stride]
-		x[i+stride] = c*b + s*a
-		x[i] = c*a - s*b
+	if stride >= n {
+		return
+	}
+	// lo[i] and hi[i] are stride apart.
+	lo, hi := x[:n-stride], x[stride:]
+	hi = hi[:len(lo)]
+	for i, a := range lo {
+		b := hi[i]
+		hi[i] = c*b + s*a
+		lo[i] = c*a - s*b
 	}
 	for i := n - 2*stride - 1; i >= 0; i-- {
-		a, b := x[i], x[i+stride]
-		x[i+stride] = c*b + s*a
-		x[i] = c*a - s*b
+		a, b := lo[i], hi[i]
+		hi[i] = c*b + s*a
+		lo[i] = c*a - s*b
 	}
 }
 

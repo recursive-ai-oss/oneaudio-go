@@ -410,7 +410,13 @@ func (s *silkDecoder) decodeOne(d *rangeDecoder, p silkParams, toMono bool, out 
 
 	n := length * 48 / s.ch[0].fsKHz
 	och := p.outChannels
+	if och == 1 {
+		s.ch[0].rs.process(out[:n], s.tmp[0][1:1+length])
+	}
 	for c := range min(och, p.channels) {
+		if och == 1 {
+			break
+		}
 		s.ch[c].rs.process(s.res[c][:n], s.tmp[c][1:1+length])
 		for i, v := range s.res[c][:n] {
 			out[i*och+c] = v

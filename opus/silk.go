@@ -453,8 +453,9 @@ func lpcAnalysis(out, in []int16, b []int16) {
 	in = in[:len(out)]
 	if d == maxLPCOrder {
 		c := (*[maxLPCOrder]int16)(b)
-		for i := d; i < len(out); i++ {
-			p := (*[maxLPCOrder]int16)(in[i-maxLPCOrder:])
+		for i := d; i < len(out) && len(in) >= 17; i++ {
+			p := (*[17]int16)(in)
+			in = in[1:]
 			pred := int32(p[15])*int32(c[0]) +
 				int32(p[14])*int32(c[1]) +
 				int32(p[13])*int32(c[2]) +
@@ -471,12 +472,13 @@ func lpcAnalysis(out, in []int16, b []int16) {
 				int32(p[2])*int32(c[13]) +
 				int32(p[1])*int32(c[14]) +
 				int32(p[0])*int32(c[15])
-			out[i] = sat16(rshiftRound(int32(in[i])<<12-pred, 12))
+			out[i] = sat16(rshiftRound(int32(p[16])<<12-pred, 12))
 		}
 	} else {
 		c := (*[10]int16)(b)
-		for i := d; i < len(out); i++ {
-			p := (*[10]int16)(in[i-10:])
+		for i := d; i < len(out) && len(in) >= 11; i++ {
+			p := (*[11]int16)(in)
+			in = in[1:]
 			pred := int32(p[9])*int32(c[0]) +
 				int32(p[8])*int32(c[1]) +
 				int32(p[7])*int32(c[2]) +
@@ -487,7 +489,7 @@ func lpcAnalysis(out, in []int16, b []int16) {
 				int32(p[2])*int32(c[7]) +
 				int32(p[1])*int32(c[8]) +
 				int32(p[0])*int32(c[9])
-			out[i] = sat16(rshiftRound(int32(in[i])<<12-pred, 12))
+			out[i] = sat16(rshiftRound(int32(p[10])<<12-pred, 12))
 		}
 	}
 	clear(out[:d])
@@ -762,8 +764,8 @@ func decodePulses(d *rangeDecoder, pulses *[maxFrameLength]int32, signalType, qu
 		sign := base[min(p&0x1f, 6)]
 		out := pulses[16*i : 16*i+16]
 		for j, v := range out {
-			if v > 0 && !d.binary(sign) {
-				out[j] = -v
+			if v > 0 {
+				out[j] = d.signed(v, sign)
 			}
 		}
 	}
@@ -866,8 +868,11 @@ func lpcSynthesis10(h, res []int32, a []int16) {
 	c := (*[10]int16)(a)
 	h = h[:len(res)+10]
 	last := h[9]
-	for i, r := range res {
-		p := (*[10]int32)(h[i:])
+	for _, r := range res {
+		if len(h) <= 10 {
+			break // never taken: h is 10 longer than res
+		}
+		p := (*[11]int32)(h)
 		pred := 5 +
 			int32(int64(p[0])*int64(c[9])>>16) +
 			int32(int64(p[1])*int64(c[8])>>16) +
@@ -880,7 +885,8 @@ func lpcSynthesis10(h, res []int32, a []int16) {
 			int32(int64(p[8])*int64(c[1])>>16) +
 			int32(int64(last)*int64(c[0])>>16)
 		last = r + pred<<4
-		h[i+10] = last
+		p[10] = last
+		h = h[1:]
 	}
 }
 
@@ -894,8 +900,11 @@ func lpcSynthesis16(h, res []int32, a []int16) {
 	c := (*[16]int16)(a)
 	h = h[:len(res)+16]
 	last := h[15]
-	for i, r := range res {
-		p := (*[16]int32)(h[i:])
+	for _, r := range res {
+		if len(h) <= 16 {
+			break // never taken: h is 16 longer than res
+		}
+		p := (*[17]int32)(h)
 		pred := 8 +
 			int32(int64(p[0])*int64(c[15])>>16) +
 			int32(int64(p[1])*int64(c[14])>>16) +
@@ -914,7 +923,8 @@ func lpcSynthesis16(h, res []int32, a []int16) {
 			int32(int64(p[14])*int64(c[1])>>16) +
 			int32(int64(last)*int64(c[0])>>16)
 		last = r + pred<<4
-		h[i+16] = last
+		p[16] = last
+		h = h[1:]
 	}
 }
 
@@ -994,8 +1004,13 @@ func (c *silkChannel) synthesize(ctl *silkControl, out []int16, pulses *[maxFram
 		if signalType == typeVoiced {
 			// The five taps may include values this loop has written.
 			from := bufIdx - lag - ltpOrder/2
+			win := sLTPQ15[from : from+len(exc)+ltpOrder-1]
 			for i, e := range exc {
-				p := (*[ltpOrder]int32)(sLTPQ15[from+i:])
+				if len(win) < ltpOrder {
+					break // never taken: win is ltpOrder-1 longer than exc
+				}
+				p := (*[ltpOrder]int32)(win)
+				win = win[1:]
 				pred := 2 + smulwb(p[4], int32(b[0])) + smulwb(p[3], int32(b[1])) + smulwb(p[2], int32(b[2])) +
 					smulwb(p[1], int32(b[3])) + smulwb(p[0], int32(b[4]))
 				res[i] = e + pred<<1
