@@ -182,6 +182,11 @@ func add(r *bitReader, b *codebook, out, scratch []float32) bool {
 // to the vectors it stands for.
 func addAcross(r *bitReader, b *codebook, vectors [][]float32, offset, count int, scratch []float32) bool {
 	ch := len(vectors)
+	// Stereo with whole frames to a vector, as encoders write it.
+	if ch == 2 && b.vectors != nil && b.dim&1 == 0 && offset&1 == 0 && count&1 == 0 {
+		i, n := offset/2, count/2
+		return addStereo(r, b, vectors[0][i:i+n], vectors[1][i:i+n])
+	}
 	c, i := offset%ch, offset/ch
 	for count > 0 {
 		v := b.vector(r, count, scratch)
@@ -195,6 +200,39 @@ func addAcross(r *bitReader, b *codebook, vectors [][]float32, offset, count int
 				c = 0
 				i++
 			}
+		}
+	}
+	return true
+}
+
+// addStereo is addAcross for two channels, a book of stored vectors of even
+// dimension and a part that starts and ends between frames.
+func addStereo(r *bitReader, b *codebook, left, right []float32) bool {
+	right = right[:len(left)]
+	dim := b.dim
+	// Most residue books code one frame or two to a vector.
+	if dim == 2 {
+		for k := range left {
+			e := b.decode(r)
+			if e < 0 {
+				return false
+			}
+			v := (*[2]float32)(b.vectors[2*e:])
+			left[k] += v[0]
+			right[k] += v[1]
+		}
+		return true
+	}
+	for k := 0; k < len(left); {
+		e := b.decode(r)
+		if e < 0 {
+			return false
+		}
+		v := b.vectors[e*dim : e*dim+dim]
+		for j := 0; j < len(v)-1 && k < len(left); j += 2 {
+			left[k] += v[j]
+			right[k] += v[j+1]
+			k++
 		}
 	}
 	return true

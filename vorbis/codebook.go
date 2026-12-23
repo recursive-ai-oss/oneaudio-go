@@ -116,9 +116,6 @@ func (c *codebook) decode(r *bitReader) int {
 	if r.n < 32 {
 		r.fill()
 	}
-	if len(c.runs) > 0 && len(c.fast) == 0 {
-		return c.decodeRuns(r)
-	}
 	if len(c.fast) > 0 {
 		if e := c.fast[r.cache&uint64(len(c.fast)-1)]; e != 0 {
 			if n := uint(e & 31); n <= r.n {
@@ -139,12 +136,17 @@ func (c *codebook) decode(r *bitReader) int {
 		peek &= 1<<r.n - 1
 	}
 	code := bits.Reverse32(peek)
-	i, found := slices.BinarySearchFunc(c.long, code, func(w codeword, v uint32) int { return cmp.Compare(w.code, v) })
-	if !found {
-		i--
+	// The codeword is the last that is not above the bits ahead.
+	lo, hi := 0, len(c.long)
+	for lo < hi {
+		if mid := int(uint(lo+hi) >> 1); c.long[mid].code <= code {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
 	}
-	if i >= 0 {
-		w := c.long[i]
+	if lo > 0 {
+		w := c.long[lo-1]
 		if code>>(32-w.length) == w.code>>(32-w.length) && uint(w.length) <= r.n {
 			r.drop(uint(w.length))
 			return int(w.index)
