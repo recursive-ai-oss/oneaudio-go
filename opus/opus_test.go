@@ -308,3 +308,29 @@ func TestTellFrac(t *testing.T) {
 		}
 	}
 }
+
+// The prime factor FFT of the inverse MDCT agrees with the transform taken
+// term by term, at all four block sizes.
+func TestInverseFFT(t *testing.T) {
+	for _, m := range mdcts {
+		n := m.m / 2
+		var x, placed, bins [fftRoom]cpx
+		for i := range n {
+			x[i] = cpx{float32(i*37%101) - 50, float32(i*53%97) - 48}
+			placed[m.in[i]] = x[i]
+		}
+		m.inverseFFT(&bins, &placed)
+		for k := range n {
+			var re, im float64
+			for i := range n {
+				s, c := math.Sincos(2 * math.Pi * float64(i*k%n) / float64(n))
+				re += float64(x[i].r)*c - float64(x[i].i)*s
+				im += float64(x[i].r)*s + float64(x[i].i)*c
+			}
+			got := bins[m.out[k]]
+			if math.Abs(float64(got.r)-re) > 0.05 || math.Abs(float64(got.i)-im) > 0.05 {
+				t.Fatalf("%d points, bin %d: %v, want %v %v", n, k, got, re, im)
+			}
+		}
+	}
+}

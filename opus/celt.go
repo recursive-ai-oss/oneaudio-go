@@ -40,7 +40,7 @@ type celtDecoder struct {
 	x, freq [2 * celtMaxFrame]float32
 	norm    [2 * celtMaxFrame]float32
 	scratch [maxBandWidth]float32
-	work    [fftRoom]cpx
+	work    [2][fftRoom]cpx
 	folded  [celtMaxFrame]float32
 	exc     [maxPeriod]float32
 	e       [celtMaxFrame + 2*celtOverlap]float32
