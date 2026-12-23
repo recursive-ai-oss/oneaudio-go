@@ -113,9 +113,11 @@ func comb(y []float32, buf []float32, at, t0, t1, n int, g0, g1 float32, tap0, t
 	// The five taps around one period back. They may be samples this loop has
 	// already written: the period is at least combMinPeriod.
 	past := buf[at+overlap-t1-2:][:len(in)+4]
+	w0, w1, w2 := past[:len(in)], past[1:][:len(in)], past[2:][:len(in)]
+	w3, w4 := past[3:][:len(in)], past[4:][:len(in)]
+	y = y[:len(in)]
 	for i, v := range in {
-		w := (*[5]float32)(past[i:])
-		y[i] = v + (g10*w[2] + g11*w[1] + g11*w[3] + g12*w[0] + g12*w[4])
+		y[i] = v + (g10*w2[i] + g11*w1[i] + g11*w3[i] + g12*w0[i] + g12*w4[i])
 	}
 }
 
