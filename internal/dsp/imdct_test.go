@@ -8,7 +8,7 @@ import (
 
 func TestIMDCT(t *testing.T) {
 	r := rand.New(rand.NewPCG(1, 2))
-	for _, m := range []int{4, 128, 1024} {
+	for _, m := range []int{4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096} {
 		in := make([]float32, m)
 		for i := range in {
 			in[i] = 2*r.Float32() - 1
