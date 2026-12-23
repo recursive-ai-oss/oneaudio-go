@@ -147,17 +147,23 @@ func comb(y []float32, buf []float32, at, t0, t1, n int, g0, g1 float32, tap0, t
 		}
 		return
 	}
-	// The five taps around one period back move along in registers, one new
-	// value a sample. It may be one this loop has written: the period is at
-	// least combMinPeriod.
+	// Four samples at a time: the five taps around one period back may include
+	// values this loop has written, but none of these four, as the period is at
+	// least combMinPeriod. Nothing then passes from one sample to the next.
 	from := at + overlap - t1
-	ahead := buf[from+2:][:len(in)]
-	x1, x2, x3, x4 := buf[from+1], buf[from], buf[from-1], buf[from-2]
+	taps := buf[from-2:][:len(in)+4]
 	y = y[:len(in)]
+	for len(in) >= 4 && len(y) >= 4 && len(taps) >= 8 {
+		x, v, out := (*[8]float32)(taps), (*[4]float32)(in), (*[4]float32)(y)
+		out[0] = v[0] + (g10*x[2] + g11*(x[3]+x[1]) + g12*(x[4]+x[0]))
+		out[1] = v[1] + (g10*x[3] + g11*(x[4]+x[2]) + g12*(x[5]+x[1]))
+		out[2] = v[2] + (g10*x[4] + g11*(x[5]+x[3]) + g12*(x[6]+x[2]))
+		out[3] = v[3] + (g10*x[5] + g11*(x[6]+x[4]) + g12*(x[7]+x[3]))
+		taps, in, y = taps[4:], in[4:], y[4:]
+	}
 	for i, v := range in {
-		x0 := ahead[i]
-		y[i] = v + (g10*x2 + g11*(x1+x3) + g12*(x0+x4))
-		x1, x2, x3, x4 = x0, x1, x2, x3
+		x := (*[5]float32)(taps[i:])
+		y[i] = v + (g10*x[2] + g11*(x[3]+x[1]) + g12*(x[4]+x[0]))
 	}
 }
 

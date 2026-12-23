@@ -29,8 +29,9 @@ type cpx struct{ r, i float32 }
 
 type mdct struct {
 	m int // coefficients
-	// rot holds the rotation before and after the FFT.
-	rot []cpx
+	// rot holds the rotation before and after the FFT, and neg its negation,
+	// which spares the rotation before it a change of sign.
+	rot, neg []cpx
 	// in places input j of the FFT, and out is where its bin j ends up.
 	in, out []uint16
 }
@@ -46,7 +47,7 @@ var mdcts = func() (t [4]*mdct) {
 
 func newMDCT(m int) *mdct {
 	n4 := m / 2
-	t := &mdct{m: m, rot: make([]cpx, n4), in: make([]uint16, n4), out: make([]uint16, n4)}
+	t := &mdct{m: m, rot: make([]cpx, n4), neg: make([]cpx, n4), in: make([]uint16, n4), out: make([]uint16, n4)}
 	// The rotation by pi*(i+1/8)/m, with the small angle of 1/8 taken to
 	// first order as the reference transform does.
 	eighth := 2 * math.Pi * 0.125 / float64(2*m)
@@ -54,6 +55,7 @@ func newMDCT(m int) *mdct {
 	for i := range n4 {
 		c, s := cos(i), cos(n4-i)
 		t.rot[i] = cpx{float32(s + eighth*c), float32(c - eighth*s)}
+		t.neg[i] = cpx{-t.rot[i].r, -t.rot[i].i}
 	}
 	p := n4 / 15
 	for a := range 15 {
@@ -100,13 +102,14 @@ func (t *mdct) backward(out, in []float32, stride int, work *[2][fftRoom]cpx, g 
 	m, n4 := t.m, t.m/2
 	a, bins := &work[0], &work[1]
 	rot := t.rot[:n4]
+	neg := t.neg[:len(rot)]
 	perm := t.in[:len(rot)]
 	lo, hi := 0, (m-1)*stride
 	for i, w := range rot {
 		x, y := in[lo], in[hi]
 		lo += 2 * stride
 		hi -= 2 * stride
-		a[perm[i]&(fftRoom-1)] = cpx{x*w.r - y*w.i, -x*w.i - y*w.r}
+		a[perm[i]&(fftRoom-1)] = cpx{x*w.r - y*w.i, x*neg[i].i + y*neg[i].r}
 	}
 	t.inverseFFT(bins, a)
 	// Each value gives a sample from the front of b and one from its back.
