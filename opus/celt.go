@@ -96,14 +96,28 @@ func comb(y []float32, buf []float32, at, t0, t1, n int, g0, g1 float32, tap0, t
 		}
 		return
 	}
-	overlap = min(overlap, n)
-	for i := range overlap {
-		p := at + i
-		q, o := p-t1, p-t0
-		f := celtWindow[i] * celtWindow[i]
-		y[i] = buf[p] + ((1-f)*g00*buf[o] + (1-f)*g01*buf[o-1] + (1-f)*g01*buf[o+1] +
-			(1-f)*g02*buf[o-2] + (1-f)*g02*buf[o+2] +
-			f*g10*buf[q] + f*g11*buf[q-1] + f*g11*buf[q+1] + f*g12*buf[q-2] + f*g12*buf[q+2])
+	overlap = max(0, min(overlap, n))
+	if t0 == t1 && g0 == g1 && tap0 == tap1 {
+		overlap = 0 // nothing to fade between
+	}
+	if overlap > 0 {
+		// The taps around both periods move along in registers, as below.
+		in := buf[at:][:overlap]
+		old := buf[at-t0+2:][:len(in)]
+		new := buf[at-t1+2:][:len(in)]
+		window := celtWindow[:len(in)]
+		out := y[:len(in)]
+		a1, a2, a3, a4 := buf[at-t0+1], buf[at-t0], buf[at-t0-1], buf[at-t0-2]
+		b1, b2, b3, b4 := buf[at-t1+1], buf[at-t1], buf[at-t1-1], buf[at-t1-2]
+		for i, v := range in {
+			a0, b0 := old[i], new[i]
+			f := window[i] * window[i]
+			from := g00*a2 + g01*(a1+a3) + g02*(a0+a4)
+			to := g10*b2 + g11*(b1+b3) + g12*(b0+b4)
+			out[i] = v + ((1-f)*from + f*to)
+			a1, a2, a3, a4 = a0, a1, a2, a3
+			b1, b2, b3, b4 = b0, b1, b2, b3
+		}
 	}
 	rest := n - overlap
 	if rest <= 0 {
