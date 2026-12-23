@@ -31,6 +31,7 @@ var Rows = []Row{
 	{"vorbis-q5", "vorbis", "vorbis-q5.ogg"},
 	{"opus-music-128k", "opus", "opus-music.opus"},
 	{"opus-speech-24k-mono", "opus", "opus-speech.opus"},
+	{"opus-hybrid-32k-mono", "opus", "opus-hybrid.opus"},
 	{"aac-lc-128k", "aac", "aac-lc-128.aac"},
 	{"aac-lc-256k", "aac", "aac-lc-256.aac"},
 	{"he-aac-v1", "he-aac", "he-aac.aac"},

@@ -98,7 +98,8 @@ oneaudio does none.
 `gen.sh` makes them in `data/`, which is not committed: a minute of synthetic
 stereo music (changing chords, beats, a noise floor) as MP3 at 128 and 320
 kbit/s and VBR, FLAC at 16 and 24 bits, Vorbis, Opus and AAC-LC; a minute of
-synthetic speech as mono Opus at 24 kbit/s. AAC is encoded without perceptual
+synthetic speech as mono Opus at 24 kbit/s (SILK) and
+32 kbit/s (hybrid). AAC is encoded without perceptual
 noise substitution, whose noise differs from one decoder to another. ffmpeg has
 no HE-AAC encoder, so the HE-AAC inputs are two ISO/IEC 14496-26 conformance
 streams, 43 seconds of HE-AAC and 14 seconds of HE-AAC v2.
