@@ -49,7 +49,11 @@ func decodeVector(d *rangeDecoder, y []float32, k int) (yy int32) {
 			// start of the index range if positive, from the end if not.
 			clear(y[j:])
 			if k == 1 {
-				if m := uint32(n - j); i < m {
+				// The index is in range for every codebook that fits 32
+				// bits; the limit keeps it so for any other.
+				m := uint32(n - j)
+				i = min(i, 2*m-1)
+				if i < m {
 					y[j+int(i)] = 1
 				} else {
 					y[j+int(2*m-1-i)] = -1
