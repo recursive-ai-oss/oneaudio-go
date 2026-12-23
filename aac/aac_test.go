@@ -133,11 +133,11 @@ func frames(t testing.TB, name string) (file []byte, units [][]byte, config []by
 		t.Fatal(err)
 	}
 	var h Header
-	for b := file; len(b) > 0; b = b[h.FrameLength:] {
+	for b := file; len(b) > 0; b = b[h.Size:] {
 		if h, err = ParseHeader(b); err != nil {
 			t.Fatal(err)
 		}
-		units = append(units, b[h.HeaderLength:h.FrameLength])
+		units = append(units, b[h.HeaderLength:h.Size])
 	}
 	index := 0
 	for sampleRates[index] != h.SampleRate {
@@ -492,4 +492,30 @@ func FuzzOpen(f *testing.F) {
 		}
 		t.Fatal("no end")
 	})
+}
+
+// A packet holding something that is not decoded leaves the state as it was.
+func TestUnsupportedPacketLeavesNoTrace(t *testing.T) {
+	_, units, config := frames(t, "stereo.aac")
+	want, channels := decodeAll(t, units, config)
+	d, err := NewDecoder(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]float32, d.MaxFrames()*2)
+	var got []float32
+	for _, u := range units {
+		// An id_syn_ele of 3 is a low frequency effects channel.
+		if _, err := d.Decode([]byte{0x60, 0}, buf); !errors.Is(err, errors.ErrUnsupported) {
+			t.Fatal(err)
+		}
+		n, err := d.Decode(u, buf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, buf[:n*channels]...)
+	}
+	if !slicesEqual(got, want) {
+		t.Fatal("the output differs from a decode without the refused packets")
+	}
 }

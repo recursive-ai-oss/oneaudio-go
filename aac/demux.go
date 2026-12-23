@@ -83,10 +83,10 @@ func sniff(head []byte) core.Match {
 			if !ok || !next.same(h) {
 				break
 			}
-			q += next.FrameLength
+			q += next.Size
 		}
 		// A file holding one truncated frame.
-		if p == 0 && atEnd && h.FrameLength > len(head) {
+		if p == 0 && atEnd && h.Size > len(head) {
 			return core.Possible
 		}
 	}
@@ -115,7 +115,7 @@ func open(r io.ReadSeeker, start int64, o core.Options) (core.Demuxer, core.Deco
 	m.cur = at
 	m.first = m.offset()
 	m.ref, _ = parseHeader(m.buf[at:])
-	frame := m.buf[at:min(at+m.ref.FrameLength, len(m.buf))]
+	frame := m.buf[at:min(at+m.ref.Size, len(m.buf))]
 	config, err := m.ref.config(frame[min(m.ref.HeaderLength, len(frame)):])
 	if err != nil {
 		return nil, nil, err
@@ -127,11 +127,11 @@ func open(r io.ReadSeeker, start int64, o core.Options) (core.Demuxer, core.Deco
 	var blocks, q int64
 	for q = int64(at); q+HeaderSize <= int64(len(m.buf)); {
 		h, ok := parseHeader(m.buf[q:])
-		if !ok || !h.same(m.ref) || q+int64(h.FrameLength) > int64(len(m.buf)) {
+		if !ok || !h.same(m.ref) || q+int64(h.Size) > int64(len(m.buf)) {
 			break
 		}
 		blocks += int64(h.Blocks)
-		q += int64(h.FrameLength)
+		q += int64(h.Size)
 	}
 	if blocks > 0 {
 		m.estimate = int64(float64(size-m.first) / float64(q-int64(at)) * float64(blocks))
@@ -180,7 +180,7 @@ func (m *demuxer) find(b []byte, limit int, ref *Header) int {
 	p := m.candidate(b, limit, ref)
 	for p >= 0 {
 		h, _ := parseHeader(b[p:])
-		inner := m.candidate(b[p+1:], h.FrameLength-1, &h)
+		inner := m.candidate(b[p+1:], h.Size-1, &h)
 		if inner < 0 {
 			break
 		}
@@ -196,7 +196,7 @@ func (m *demuxer) candidate(b []byte, limit int, ref *Header) int {
 		if !ok || ref != nil && !h.same(*ref) {
 			continue
 		}
-		q := p + h.FrameLength
+		q := p + h.Size
 		if q+HeaderSize > len(b) {
 			if atEnd && q <= len(b) {
 				return p
@@ -297,24 +297,24 @@ func (m *demuxer) advance() error {
 		}
 		off := m.offset()
 		h, ok := parseHeader(b)
-		if ok && h.same(m.ref) && h.FrameLength <= len(b) {
+		if ok && h.same(m.ref) && h.Size <= len(b) {
 			// A frame that nothing follows may be a false header in damaged
 			// data: it must not swallow a frame that starts inside it.
-			if !m.followed(b, h.FrameLength) {
-				if p := m.find(b[1:], h.FrameLength-1, &m.ref); p >= 0 {
+			if !m.followed(b, h.Size) {
+				if p := m.find(b[1:], h.Size-1, &m.ref); p >= 0 {
 					m.cur += 1 + p
 					return m.damaged(off, "false ADTS frame header")
 				}
 			}
-			if h.FrameLength > m.limits.MaxPacketBytes {
-				return core.Errorf(ErrLimit, core.AAC, off, "frame of %d bytes", h.FrameLength)
+			if h.Size > m.limits.MaxPacketBytes {
+				return core.Errorf(ErrLimit, core.AAC, off, "frame of %d bytes", h.Size)
 			}
 			if m.block >= m.index[len(m.index)-1].block+indexStep {
 				m.index = append(m.index, indexEntry{off, m.block})
 			}
-			m.payload, m.pending = b[h.HeaderLength:h.FrameLength], h.Blocks
+			m.payload, m.pending = b[h.HeaderLength:h.Size], h.Blocks
 			m.crc = h.HeaderLength > HeaderSize
-			m.cur += h.FrameLength
+			m.cur += h.Size
 			return nil
 		}
 		rest := m.size - off

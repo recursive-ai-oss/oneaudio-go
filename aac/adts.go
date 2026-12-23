@@ -8,12 +8,14 @@ import (
 
 // Header is the header of one ADTS frame (ISO/IEC 14496-3, 1.A.2).
 type Header struct {
-	MPEG2         bool // the ID bit: an ISO/IEC 13818-7 stream
-	ObjectType    int  // the profile plus one: 2 for AAC LC
+	MPEG2      bool // the ID bit: an ISO/IEC 13818-7 stream
+	ObjectType int  // the profile plus one: 2 for AAC LC
+	// SampleRate is the rate of the AAC core; SBR, which the header does not
+	// tell of, doubles it.
 	SampleRate    int
 	ChannelConfig int // 0 means a program_config_element in the first block gives the channels
 	HeaderLength  int // 7, or 9 with a checksum (more with several blocks)
-	FrameLength   int // the whole frame, header included
+	Size          int // the whole frame in bytes, header included
 	Blocks        int // raw_data_blocks in the frame, 1 to 4
 }
 
@@ -44,7 +46,7 @@ func parseHeader(b []byte) (h Header, ok bool) {
 		ObjectType:    int(b[2]>>6) + 1,
 		SampleRate:    sampleRates[index],
 		ChannelConfig: int(b[2]&1)<<2 | int(b[3]>>6),
-		FrameLength:   int(b[3]&3)<<11 | int(b[4])<<3 | int(b[5]>>5),
+		Size:          int(b[3]&3)<<11 | int(b[4])<<3 | int(b[5]>>5),
 		Blocks:        int(b[6]&3) + 1,
 		HeaderLength:  HeaderSize,
 	}
@@ -52,7 +54,7 @@ func parseHeader(b []byte) (h Header, ok bool) {
 		// adts_error_check, or adts_header_error_check with block positions.
 		h.HeaderLength += 2 * h.Blocks
 	}
-	return h, h.FrameLength > h.HeaderLength
+	return h, h.Size > h.HeaderLength
 }
 
 // same reports whether two headers can belong to one stream.

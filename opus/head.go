@@ -3,6 +3,7 @@ package opus
 import (
 	"encoding/binary"
 	"errors"
+	"math"
 
 	"recursiveai.org/go/oneaudio/internal/core"
 )
@@ -17,7 +18,7 @@ type Head struct {
 	PreSkip int
 	// InputSampleRate is the rate of the material before encoding, for
 	// information only; 0 when unknown. Opus always decodes at 48 kHz.
-	InputSampleRate uint32
+	InputSampleRate int
 	// OutputGain is applied by the Decoder, in units of 1/256 dB.
 	OutputGain int16
 	// MappingFamily is 0 for mono or stereo, 1 for the layouts of up to eight
@@ -49,7 +50,7 @@ func ParseHead(b []byte) (Head, error) {
 	}
 	h.Channels = int(b[9])
 	h.PreSkip = int(binary.LittleEndian.Uint16(b[10:]))
-	h.InputSampleRate = binary.LittleEndian.Uint32(b[12:])
+	h.InputSampleRate = int(min(binary.LittleEndian.Uint32(b[12:]), math.MaxInt32))
 	h.OutputGain = int16(binary.LittleEndian.Uint16(b[16:]))
 	h.MappingFamily = b[18]
 	if h.Channels == 0 {

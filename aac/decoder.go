@@ -1,6 +1,7 @@
 package aac
 
 import (
+	"errors"
 	"io"
 
 	"recursiveai.org/go/oneaudio/internal/core"
@@ -21,6 +22,8 @@ import (
 // SBR's noise floor) is drawn from generators that Reset restarts, so noise
 // decoded after a seek differs in its samples, though not in its energy, from a
 // linear decode.
+//
+// A Decoder comes from NewDecoder; its zero value is not usable.
 type Decoder struct {
 	config    Config
 	format    core.Format
@@ -108,7 +111,7 @@ func (d *Decoder) setFormat(sbr bool, channels int) {
 
 // Format is the output format: see oneaudio.Decoder. It is what the
 // configuration declares until the first successful Decode.
-func (d *Decoder) Format() core.Format { return d.format }
+func (d *Decoder) Format() Format { return d.format }
 
 // MaxFrames is the most frames one packet can give: 2048, or 1024 when the
 // configuration declares that there is no SBR.
@@ -136,7 +139,7 @@ const psPreroll = 24
 // The values count on the decoder having read the start of the stream. One that
 // begins in the middle has no SBR header until the stream repeats it, and
 // decodes without the high band, and without the stereo image, until then.
-func (d *Decoder) Preroll() core.Preroll {
+func (d *Decoder) Preroll() Preroll {
 	sbr := d.sbr != nil
 	ps := sbr && d.format.Channels == 2
 	if !d.settled {
@@ -181,8 +184,12 @@ func (d *Decoder) Decode(packet []byte, dst []float32) (frames int, err error) {
 		return 0, core.Errorf(ErrLimit, core.AAC, -1, "packet of %d bytes", len(packet))
 	}
 	if _, err := d.parse(packet); err != nil {
-		for i := range d.ch {
-			d.silence(&d.ch[i])
+		// A packet that is not decoded leaves no trace; a damaged one has lost
+		// the audio the next would overlap.
+		if errors.Is(err, ErrFormat) {
+			for i := range d.ch {
+				d.silence(&d.ch[i])
+			}
 		}
 		return 0, err
 	}

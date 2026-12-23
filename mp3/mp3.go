@@ -14,17 +14,3 @@
 //
 // Frame checksums are not verified.
 package mp3
-
-import "recursiveai.org/go/oneaudio/internal/core"
-
-// Option configures NewDecoder; the options of the oneaudio package are these.
-type Option = core.Option
-
-// The kinds of error, the same values as in the oneaudio package. Unsupported
-// input, such as Layer II, wraps errors.ErrUnsupported instead.
-var (
-	// ErrFormat means the data is damaged or is not what it claims to be.
-	ErrFormat = core.ErrFormat
-	// ErrLimit means a limit was exceeded.
-	ErrLimit = core.ErrLimit
-)

@@ -9,6 +9,8 @@ import (
 
 // Decoder decodes Opus packets to 48 kHz. It satisfies oneaudio.Decoder. It
 // does not discard the pre-skip. It is for one goroutine at a time.
+//
+// A Decoder comes from NewDecoder; its zero value is not usable.
 type Decoder struct {
 	head   Head
 	format core.Format
@@ -99,13 +101,13 @@ func (d *Decoder) configure(h Head) error {
 func (d *Decoder) Head() Head { return d.head }
 
 // Format is the output format, always at 48 kHz. It is final from the start.
-func (d *Decoder) Format() core.Format { return d.format }
+func (d *Decoder) Format() Format { return d.format }
 
 // MaxFrames is 5760, the 120 ms of the longest packet.
 func (d *Decoder) MaxFrames() int { return maxPacketLength }
 
 // Preroll is the 80 ms that RFC 7845 4.6 asks for after a seek.
-func (d *Decoder) Preroll() core.Preroll { return core.Preroll{Frames: 3840} }
+func (d *Decoder) Preroll() Preroll { return core.Preroll{Frames: 3840} }
 
 // Reset forgets earlier packets. Concealment before the next packet gives
 // silence.

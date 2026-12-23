@@ -47,6 +47,9 @@ const (
 //	Codec      Codec         // what was decoded
 //	BitDepth   int           // bits per sample of a lossless source, 0 for lossy codecs
 //	Layout     ChannelLayout // speaker positions, or 0 if unspecified
+//
+// SampleRate and Channels are 0 while not yet known, as in an MP3 Decoder before
+// its first frame.
 type Format = core.Format
 
 // Preroll says how much a Decoder must decode and discard before the first
@@ -79,7 +82,8 @@ type Option = core.Option
 
 // Strict makes a Stream return the first damage it meets as an error. By
 // default it skips damage, puts silence where the audio was and counts it (see
-// Stream.Skipped). A Decoder reports every bad packet with or without Strict.
+// Stream.Skipped). A codec may also refuse departures from its specification
+// (FLAC does). A Decoder reports every bad packet with or without Strict.
 func Strict() Option { return func(o *core.Options) { o.Strict = true } }
 
 // WithLimits replaces the default limits.
@@ -88,11 +92,12 @@ func WithLimits(l Limits) Option { return func(o *core.Options) { o.Limits = l }
 // Error is an error about the input, found with errors.As. Its fields are:
 //
 //	Codec  Codec  // zero if the codec is not known
-//	Offset int64  // byte offset in the file, or -1 if unknown, as for packets
+//	Offset int64  // bytes from where the input starts, or -1 if unknown, as for packets
 //	Reason string // detail for people; its wording may change
 //	Err    error  // ErrFormat, ErrLimit or errors.ErrUnsupported
 //
 // Unwrap returns Err, so errors.Is(err, oneaudio.ErrFormat) and the like work.
+// The input of Open starts at the reader's position when Open is called.
 type Error = core.Error
 
 // The kinds of error, besides errors.ErrUnsupported. The codec packages return
@@ -106,6 +111,9 @@ var (
 
 // Decoder turns the packets of one stream into samples. It never trims encoder
 // delay or padding; whatever supplies the packets knows what to trim.
+//
+// No methods will be added to this interface; further abilities are methods of
+// the codec packages' decoders or separate interfaces.
 //
 // # Output format
 //
@@ -144,13 +152,21 @@ type Decoder interface {
 	// An empty packet asks the Opus decoder to conceal one lost packet, as
 	// long as the previous one; other codecs reject it.
 	//
-	// A bad packet gives an error wrapping ErrFormat and no frames. The
-	// Decoder remains usable. A packet that only lacks earlier data, as after
-	// Reset, is not an error: it gives silence or fewer frames. packet is not
-	// kept or changed, and Decode does not allocate once warmed up.
+	// A bad packet gives an error wrapping ErrFormat and no frames. A packet
+	// larger than Limits.MaxPacketBytes gives one wrapping ErrLimit. A packet
+	// holding something that is not decoded, such as a change of sample rate
+	// (or, for FLAC, of channel count or bit depth) within the stream, gives
+	// one wrapping errors.ErrUnsupported. Those two consume nothing. The
+	// Decoder remains usable after any error, and the contents of dst are
+	// unspecified after any error but io.ErrShortBuffer.
+	//
+	// A packet that only lacks earlier data, as after Reset, is not an error:
+	// it gives silence or fewer frames. packet is not kept or changed, and
+	// Decode does not allocate once warmed up.
 	Decode(packet []byte, dst []float32) (frames int, err error)
 
-	// Preroll is what to decode and discard before a seek target.
+	// Preroll is what to decode and discard before a seek target. It can change
+	// as packets are decoded (MP3, AAC): ask at each seek, not once.
 	Preroll() Preroll
 
 	// Reset forgets earlier packets. Call it after a seek or a gap. It keeps
@@ -161,7 +177,7 @@ type Decoder interface {
 // NewDecoder returns a Decoder for packets of codec c. config is the codec's
 // configuration, in this form whatever container the packets came from:
 //
-//	MP3     none
+//	MP3     none; config is ignored
 //	AAC     AudioSpecificConfig
 //	FLAC    "fLaC" followed by the metadata blocks, STREAMINFO first
 //	Opus    OpusHead as in RFC 7845
@@ -169,6 +185,9 @@ type Decoder interface {
 //
 // config is not kept or changed. A codec or profile that is not decoded gives
 // an error wrapping errors.ErrUnsupported.
+//
+// The result is the codec package's *Decoder (*flac.Decoder for FLAC, and so on),
+// so a type assertion reaches its other methods.
 func NewDecoder(c Codec, config []byte, opts ...Option) (Decoder, error) {
 	p := core.Lookup(c)
 	if p == nil {

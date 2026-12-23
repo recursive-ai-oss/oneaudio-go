@@ -13,24 +13,3 @@
 // where it starts ends playback there: the damage is skipped over, or returned
 // by a strict stream.
 package vorbis
-
-import "recursiveai.org/go/oneaudio/internal/core"
-
-// Option configures NewDecoder; it is the oneaudio package's Option.
-type Option = core.Option
-
-// Limits bounds what a configuration or packet can make a Decoder use; it is
-// the oneaudio package's Limits. Zero fields take their defaults.
-type Limits = core.Limits
-
-// The kinds of error, besides errors.ErrUnsupported: the same values as in the
-// oneaudio package.
-var (
-	// ErrFormat means the data is damaged or is not what it claims to be.
-	ErrFormat = core.ErrFormat
-	// ErrLimit means a limit in Limits was exceeded.
-	ErrLimit = core.ErrLimit
-)
-
-// WithLimits replaces the default limits.
-func WithLimits(l Limits) Option { return func(o *core.Options) { o.Limits = l } }

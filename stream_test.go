@@ -453,3 +453,31 @@ func TestDamageWithoutAFullPacket(t *testing.T) {
 		}
 	}
 }
+
+func TestPosition(t *testing.T) {
+	s := open(t, plain())
+	at := func(want int64) {
+		t.Helper()
+		if got := s.Position(); got != want {
+			t.Fatalf("position %d, want %d", got, want)
+		}
+	}
+	at(0)
+	if _, err := s.Read(make([]float32, 14)); err != nil {
+		t.Fatal(err)
+	}
+	at(7)
+	for _, frame := range []int64{300, 5000, 0} {
+		if err := s.SeekFrame(frame); err != nil {
+			t.Fatal(err)
+		}
+		at(frame)
+	}
+	if _, err := readAll(s, 90); err != nil {
+		t.Fatal(err)
+	}
+	at(795)
+	s.SeekFrame(-1)
+	s.Close()
+	at(795)
+}

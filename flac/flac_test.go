@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-func readAll(r *Reader) (out []int32, err error) {
+func readAll(r *Stream) (out []int32, err error) {
 	buf := make([]int32, 1001*r.Format().Channels)
 	for {
 		n, err := r.ReadInt(buf)
@@ -27,7 +27,7 @@ func readAll(r *Reader) (out []int32, err error) {
 }
 
 // decode opens and reads data, and returns the first error of either.
-func decode(data []byte, opts ...Option) ([]int32, *Reader, error) {
+func decode(data []byte, opts ...Option) ([]int32, *Stream, error) {
 	r, err := Open(bytes.NewReader(data), opts...)
 	if err != nil {
 		return nil, nil, err
@@ -46,7 +46,7 @@ func expected(frames, channels int) []int32 {
 	return out
 }
 
-func TestReader(t *testing.T) {
+func TestStream(t *testing.T) {
 	data, _ := stream(10, 256, 2, false, false)
 	got, r, err := decode(data, Strict())
 	if err != nil {

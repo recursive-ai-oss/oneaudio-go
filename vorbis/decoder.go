@@ -23,6 +23,8 @@ var waveOrder = [maxChannels + 1][]int{
 
 // Decoder decodes the audio packets of one Vorbis stream into interleaved
 // float32 samples in WAVE channel order. It is for one goroutine at a time.
+//
+// A Decoder comes from NewDecoder; its zero value is not usable.
 type Decoder struct {
 	s         *setup
 	modes     modeInfo
@@ -119,14 +121,14 @@ func (d *Decoder) Info() Info { return d.s.info }
 
 // Format is the output format. It is final from the start. Layout is the usual
 // one for the channel count (Vorbis I 4.3.9).
-func (d *Decoder) Format() core.Format { return d.format }
+func (d *Decoder) Format() Format { return d.format }
 
 // MaxFrames is the most frames one packet can give: half the long block size.
 func (d *Decoder) MaxFrames() int { return d.maxFrames }
 
 // Preroll is one packet: a block's samples are complete only once the next one
 // has been overlapped with it.
-func (d *Decoder) Preroll() core.Preroll { return core.Preroll{Packets: 1} }
+func (d *Decoder) Preroll() Preroll { return core.Preroll{Packets: 1} }
 
 // Reset forgets the last block, as after a seek. The next packet gives no
 // frames.

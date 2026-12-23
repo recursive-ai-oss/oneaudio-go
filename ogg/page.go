@@ -122,7 +122,10 @@ func check(b []byte, p *Page) (n int, st pageState) {
 }
 
 // ParsePage reads the page at the start of b and returns it with its size.
-// The page's slices point into b.
+// The page's slices point into b, and its Offset is 0.
+//
+// Bytes that are no intact page give an error wrapping ErrFormat, and so does a
+// page of which b holds only the start; the two are not told apart.
 func ParsePage(b []byte) (Page, int, error) {
 	var p Page
 	n, st := check(b, &p)

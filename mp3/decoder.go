@@ -26,6 +26,8 @@ const (
 //
 // Frames refer back to the data of earlier ones (the bit reservoir). A frame
 // whose data is not all there, as after Reset, gives silence and no error.
+//
+// A Decoder comes from NewDecoder; its zero value is not usable.
 type Decoder struct {
 	format   core.Format
 	settled  bool
@@ -61,14 +63,14 @@ func newDecoder(o core.Options) *Decoder {
 
 // Format is the output format. It is zero but for the codec until the first
 // frame.
-func (d *Decoder) Format() core.Format { return d.format }
+func (d *Decoder) Format() Format { return d.format }
 
 // MaxFrames is 1152.
 func (d *Decoder) MaxFrames() int { return maxSamples }
 
 // Preroll is the number of frames that can hold the bit reservoir of a frame and
 // of the one before it, going by the smallest frame decoded so far.
-func (d *Decoder) Preroll() core.Preroll {
+func (d *Decoder) Preroll() Preroll {
 	if d.minMain == 0 {
 		return core.Preroll{Packets: defaultPreroll}
 	}

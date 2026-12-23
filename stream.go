@@ -12,7 +12,7 @@ import (
 
 // Stream is the decoded audio of one file. Encoder delay and padding are
 // already trimmed off where the file records them: frame 0 is the first frame
-// to be heard.
+// to be heard. A Stream comes from Open; its zero value is not usable.
 type Stream struct {
 	demux  core.Demuxer
 	dec    core.Decoder
@@ -102,7 +102,8 @@ func (s *Stream) Format() Format { return s.format }
 
 // Len is the length in frames, after trimming, or -1 if unknown. exact reports
 // whether it is the file's own count; otherwise it is an estimate. A damaged or
-// truncated file may end before an exact length.
+// truncated file may end before an exact length. An estimate can change, and an
+// unknown length become known, while the Stream is read or sought.
 func (s *Stream) Len() (frames int64, exact bool) {
 	frames, exact = s.demux.Length()
 	if frames < 0 {
@@ -272,7 +273,9 @@ func (s *Stream) report() bool {
 // nothing.
 //
 // A successful seek clears an earlier Read error. The decoding that leads up to
-// the target happens in the next Read.
+// the target happens in the next Read. A seek that fails for any other reason
+// than a negative frame, such as an error from the reader, leaves the Stream at
+// frame, and every Read returns that error until a seek succeeds.
 func (s *Stream) SeekFrame(frame int64) error {
 	if s.closed {
 		return errClosed
@@ -292,6 +295,11 @@ func (s *Stream) SeekFrame(frame int64) error {
 	s.err = err
 	return err
 }
+
+// Position is the frame the next Read starts at, counting from 0 like
+// SeekFrame. After a seek it is the frame sought, even one past the end. Close
+// does not change it.
+func (s *Stream) Position() int64 { return s.pos }
 
 // Skipped reports the damage passed over: the number of places, and the frames
 // of silence put in for them. Where the damage hides how much audio was lost,

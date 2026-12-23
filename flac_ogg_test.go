@@ -19,7 +19,7 @@ import (
 // ffmpeg decodes it.
 const oggFLACSum = "b30d2cabdcc7e9a8235dc5ce33c4f4d3cfc11945f0acaa82bfb6124de18314b4"
 
-func readInts(t testing.TB, r *flac.Reader) (out []int32) {
+func readInts(t testing.TB, r *flac.Stream) (out []int32) {
 	buf := make([]int32, 2*999)
 	for {
 		n, err := r.ReadInt(buf)

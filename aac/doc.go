@@ -24,17 +24,3 @@
 //
 // The numeric tables come from 3GPP TS 26.410.
 package aac
-
-import "recursiveai.org/go/oneaudio/internal/core"
-
-// Option configures NewDecoder; the options of the oneaudio package are these.
-type Option = core.Option
-
-// The kinds of error, the same values as in the oneaudio package. Unsupported
-// input wraps errors.ErrUnsupported instead.
-var (
-	// ErrFormat means the data is damaged or is not what it claims to be.
-	ErrFormat = core.ErrFormat
-	// ErrLimit means a limit was exceeded.
-	ErrLimit = core.ErrLimit
-)

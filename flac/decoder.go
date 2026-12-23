@@ -9,6 +9,8 @@ import (
 
 // Decoder decodes single FLAC frames. It satisfies oneaudio.Decoder, and gives
 // integer samples with DecodeInt. It is for one goroutine at a time.
+//
+// A Decoder comes from NewDecoder; its zero value is not usable.
 type Decoder struct {
 	frameDecoder
 	info   StreamInfo
@@ -16,7 +18,7 @@ type Decoder struct {
 	scale  float32
 	limits core.Limits
 
-	// The frame a Reader or Stream has already decoded into out while
+	// The frame a Stream has already decoded into out while
 	// measuring it, so that it is not decoded twice.
 	ready      []byte
 	readyCount int
@@ -84,14 +86,14 @@ func (d *Decoder) configure(info StreamInfo, l core.ChannelLayout, limits core.L
 func (d *Decoder) StreamInfo() StreamInfo { return d.info }
 
 // Format is the output format. It is final from the start.
-func (d *Decoder) Format() core.Format { return d.format }
+func (d *Decoder) Format() Format { return d.format }
 
 // MaxFrames is the stream's largest block size, the most frames one packet can
 // give.
 func (d *Decoder) MaxFrames() int { return d.maxBlock }
 
 // Preroll is zero: every FLAC frame decodes on its own.
-func (d *Decoder) Preroll() core.Preroll { return core.Preroll{} }
+func (d *Decoder) Preroll() Preroll { return core.Preroll{} }
 
 // Reset is called after a seek. A Decoder keeps nothing between packets.
 func (d *Decoder) Reset() {}
@@ -101,7 +103,8 @@ func (d *Decoder) Reset() {}
 // rounded; DecodeInt keeps them exact. It does not allocate on success.
 //
 // A dst too small for the frame gives io.ErrShortBuffer. A damaged frame, or
-// bytes after the frame, give an error wrapping ErrFormat, and a frame whose
+// bytes after the frame, give an error wrapping ErrFormat, a packet over
+// Limits.MaxPacketBytes one wrapping ErrLimit, and a frame whose
 // sample rate, channel count or bit depth differ from the stream's one wrapping
 // errors.ErrUnsupported. The contents of dst are then unspecified.
 func (d *Decoder) Decode(packet []byte, dst []float32) (int, error) {
