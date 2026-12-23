@@ -137,14 +137,22 @@ func sqrt32(x float32) float32 { return float32(math.Sqrt(float64(x))) }
 
 // renormalize scales x to the norm gain.
 func renormalize(x []float32, gain float32) {
-	e := float32(1e-15)
-	for _, v := range x {
-		e += v * v
+	// Four sums side by side, so that an addition does not wait for the one
+	// before it.
+	a, b, c, d := float32(1e-15), float32(0), float32(0), float32(0)
+	rest := x
+	for len(rest) >= 4 {
+		v := (*[4]float32)(rest)
+		a += v[0] * v[0]
+		b += v[1] * v[1]
+		c += v[2] * v[2]
+		d += v[3] * v[3]
+		rest = rest[4:]
 	}
-	g := gain / sqrt32(e)
-	for i := range x {
-		x[i] *= g
+	for _, v := range rest {
+		a += v * v
 	}
+	scale(x, x, gain/sqrt32((a+b)+(c+d)))
 }
 
 // rotate is one pass of the spreading rotation: forwards over every pair of
@@ -539,10 +547,9 @@ func (q *bandDecoder) partition(x []float32, b, blocks int, lowband []float32, l
 	// Folded spectrum, with a little noise.
 	for j := range x {
 		q.seed = lcgRand(q.seed)
-		t := float32(-1.0 / 256)
-		if q.seed&0x8000 != 0 {
-			t = 1.0 / 256
-		}
+		// A bit of the seed gives the noise its sign: a branch on it would be
+		// mispredicted half of the time.
+		t := math.Float32frombits(math.Float32bits(-1.0/256) ^ q.seed&0x8000<<16)
 		x[j] = lowband[j] + t
 	}
 	renormalize(x, gain)
@@ -757,9 +764,7 @@ func (q *bandDecoder) pulses(x []float32, k, blocks int, gain float32) int {
 			}
 		}
 	}
-	for i := range x {
-		x[i] *= g
-	}
+	scale(x, x, g)
 	unspread(x, blocks, k, q.spread)
 	return mask
 }

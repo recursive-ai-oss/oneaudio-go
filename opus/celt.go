@@ -222,10 +222,7 @@ func (s *celtDecoder) denormalize(freq, x []float32, amp []float32, m int) {
 	for ; i < s.end; i++ {
 		g := amp[i]
 		band := x[m*int(celtEBands[i]) : m*int(celtEBands[i+1])]
-		out := freq[m*int(celtEBands[i]):][:len(band)]
-		for j, v := range band {
-			out[j] = v * g
-		}
+		scale(freq[m*int(celtEBands[i]):], band, g)
 	}
 	clear(freq[m*int(celtEBands[i]) : n])
 }
