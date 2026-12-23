@@ -32,8 +32,10 @@ func (a *Assembler) Reset() {
 //
 // lost reports that pages are missing before this one: the sequence number
 // jumped, or a continuing packet has no beginning or no end. What is left of
-// such a packet is dropped. The error wraps ErrLimit for a packet over
-// MaxPacketBytes, which is dropped too.
+// such a packet is dropped. On the first page given to an Assembler, or the
+// first after Reset, the end of a packet begun earlier is dropped and is not a
+// loss. The error wraps ErrLimit for a packet over MaxPacketBytes, which is
+// dropped too.
 func (a *Assembler) Add(p *Page) (lost bool, err error) {
 	if a.started && p.Sequence != a.sequence+1 {
 		lost = true
