@@ -37,7 +37,7 @@ type celtDecoder struct {
 	x, freq [2 * celtMaxFrame]float32
 	norm    [2 * celtMaxFrame]float32
 	scratch [maxBandWidth]float32
-	work    [celtMaxFrame / 2]complex64
+	work    [maxFFT]cpx
 	folded  [celtMaxFrame]float32
 	block   [celtMaxFrame + celtOverlap]float32
 	exc     [maxPeriod]float32
@@ -65,7 +65,7 @@ func (s *celtDecoder) inverse(freq []float32, out []float32, transient bool, lm 
 	x := s.block[:n+celtOverlap]
 	clear(x[:celtOverlap])
 	for b := range blocks {
-		t.backward(x[size*b:], freq[b:], blocks, s.work[:], s.folded[:])
+		t.backward(x[size*b:], freq[b:], blocks, &s.work, &s.folded)
 	}
 	for j := range celtOverlap {
 		out[j] = x[j] + out[n+j]
@@ -88,34 +88,71 @@ func comb(y []float32, buf []float32, at, t0, t1, n int, g0, g1 float32, tap0, t
 	t0, t1 = max(t0, combMinPeriod), max(t1, combMinPeriod)
 	g00, g01, g02 := g0*combGains[tap0][0], g0*combGains[tap0][1], g0*combGains[tap0][2]
 	g10, g11, g12 := g1*combGains[tap1][0], g1*combGains[tap1][1], g1*combGains[tap1][2]
-	for i := range n {
+	y = y[:n]
+	overlap = min(overlap, n)
+	for i := range overlap {
 		p := at + i
-		v := buf[p]
-		q := p - t1
-		if i < overlap {
-			f := celtWindow[i] * celtWindow[i]
-			o := p - t0
-			v += (1-f)*g00*buf[o] + (1-f)*g01*buf[o-1] + (1-f)*g01*buf[o+1] +
-				(1-f)*g02*buf[o-2] + (1-f)*g02*buf[o+2] +
-				f*g10*buf[q] + f*g11*buf[q-1] + f*g11*buf[q+1] + f*g12*buf[q-2] + f*g12*buf[q+2]
-		} else {
-			v += g10*buf[q] + g11*buf[q-1] + g11*buf[q+1] + g12*buf[q-2] + g12*buf[q+2]
+		q, o := p-t1, p-t0
+		f := celtWindow[i] * celtWindow[i]
+		y[i] = buf[p] + ((1-f)*g00*buf[o] + (1-f)*g01*buf[o-1] + (1-f)*g01*buf[o+1] +
+			(1-f)*g02*buf[o-2] + (1-f)*g02*buf[o+2] +
+			f*g10*buf[q] + f*g11*buf[q-1] + f*g11*buf[q+1] + f*g12*buf[q-2] + f*g12*buf[q+2])
+	}
+	rest := n - overlap
+	if rest <= 0 {
+		return
+	}
+	in := buf[at+overlap:][:rest]
+	y = y[overlap:][:len(in)]
+	if g1 == 0 {
+		if &y[0] != &in[0] {
+			copy(y, in)
 		}
-		y[i] = v
+		return
+	}
+	// The five taps around one period back. They may be samples this loop has
+	// already written: the period is at least combMinPeriod.
+	past := buf[at+overlap-t1-2:][:len(in)+4]
+	for i, v := range in {
+		w := (*[5]float32)(past[i:])
+		y[i] = v + (g10*w[2] + g11*w[1] + g11*w[3] + g12*w[0] + g12*w[4])
 	}
 }
 
 // emit de-emphasises the newest n samples of each channel into pcm.
 func (s *celtDecoder) emit(pcm []float32, n int) {
-	for c := range s.channels {
-		m := s.deemph[c]
-		for j, x := range s.history[c][celtHistory-n : celtHistory] {
-			t := x + m
-			m = preemphasis * t
-			pcm[j*s.channels+c] = t * (1.0 / 32768)
+	const scale = 1.0 / 32768
+	left := s.history[0][celtHistory-n : celtHistory]
+	if s.channels == 2 {
+		right := s.history[1][celtHistory-n:][:len(left)]
+		pcm = pcm[:2*len(left)]
+		l, r := s.deemph[0], s.deemph[1]
+		for j, x := range left {
+			a, b := x+l, right[j]+r
+			l, r = preemphasis*a, preemphasis*b
+			out := (*[2]float32)(pcm[2*j:])
+			out[0], out[1] = a*scale, b*scale
 		}
-		s.deemph[c] = m
+		s.deemph = [2]float32{flush(l), flush(r)}
+		return
 	}
+	pcm = pcm[:len(left)]
+	m := s.deemph[0]
+	for j, x := range left {
+		t := x + m
+		m = preemphasis * t
+		pcm[j] = t * scale
+	}
+	s.deemph[0] = flush(m)
+}
+
+// flush turns a filter state that has decayed far below audibility into zero,
+// before it becomes a subnormal number, which many processors handle slowly.
+func flush(v float32) float32 {
+	if v < 1e-15 && v > -1e-15 {
+		return 0
+	}
+	return v
 }
 
 func (s *celtDecoder) denormalize(freq, x []float32, amp []float32, m int) {
@@ -123,8 +160,10 @@ func (s *celtDecoder) denormalize(freq, x []float32, amp []float32, m int) {
 	i := 0
 	for ; i < s.end; i++ {
 		g := amp[i]
-		for j := m * int(celtEBands[i]); j < m*int(celtEBands[i+1]); j++ {
-			freq[j] = x[j] * g
+		band := x[m*int(celtEBands[i]) : m*int(celtEBands[i+1])]
+		out := freq[m*int(celtEBands[i]):][:len(band)]
+		for j, v := range band {
+			out[j] = v * g
 		}
 	}
 	clear(freq[m*int(celtEBands[i]) : n])

@@ -92,22 +92,21 @@ func (d *rangeDecoder) bitLogp(logp uint) bool {
 // icdf decodes a symbol from an inverse cumulative distribution scaled to
 // 2^ftb, which ends in zero.
 func (d *rangeDecoder) icdf(icdf []uint8, ftb uint) int {
-	s := d.rng
+	s, val := d.rng, d.val
 	r := s >> ftb
-	var t uint32
-	i := -1
-	for {
-		t = s
-		i++
-		s = r * uint32(icdf[i])
-		if d.val >= s || icdf[i] == 0 {
-			break
+	// The zero at the end of the table stops the search, as no value is below
+	// zero.
+	for i, f := range icdf {
+		t := s
+		s = r * uint32(f)
+		if val >= s {
+			d.val = val - s
+			d.rng = t - s
+			d.normalize()
+			return i
 		}
 	}
-	d.val -= s
-	d.rng = t - s
-	d.normalize()
-	return i
+	return len(icdf) - 1
 }
 
 // uint decodes a number below ft, which is at least 2 (RFC 6716 4.1.5).
