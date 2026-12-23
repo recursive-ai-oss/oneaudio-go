@@ -1,6 +1,9 @@
 package mp3
 
-import "math/bits"
+import (
+	"math"
+	"math/bits"
+)
 
 // A huffTable decodes in two steps: rootBits bits select an entry, which either
 // holds a symbol or points to a second table for the longer codes.
@@ -55,54 +58,67 @@ func (t huffTable) lookup(w uint64) (symbol, length uint32) {
 	return e & 0xffff, e >> 16
 }
 
-// signed gives the magnitude m the sign that the top bit of w holds, and passes
-// that bit if there is one: a zero has none. It has no branches, as signs are
-// as good as random.
-func signed(m int32, w uint64) (value int32, rest uint64, used int) {
-	negative := int32(int64(w) >> 63)
-	used = int(uint32(-m) >> 31)
-	return (m ^ negative) - negative, w << (used & 1), used
+// signed is the value of a Huffman symbol of magnitude m: m^(4/3), negated if
+// the top bit of w, the sign bit, is set, and times gain. It passes that bit if
+// there is one: a zero has none, and takes nothing but a sign of its own from
+// the next field. There are no branches, as signs are as good as random.
+func signed(m uint32, w uint64, gain float32) (value float32, rest uint64, used uint32) {
+	value = math.Float32frombits(math.Float32bits(pow43[m&(1<<14-1)])^uint32(w>>32)&(1<<31)) * gain
+	used = -m >> 31
+	return value, w << (used & 1), used
 }
 
-// pairs decodes big_values into is, whose length is even. A code, the two
-// linbits fields and the sign bits are at most 47 bits, so each pair is one read
-// of the data.
-func (t *bigTable) pairs(r *bitReader, is []int32) {
+// pairs decodes big_values into xr, whose length is even, and requantises them
+// with the gain of their scalefactor band. A code, the two linbits fields and
+// the sign bits are at most 47 bits and, without linbits, 21, so one read of
+// the data serves a pair, or several.
+func (t *bigTable) pairs(r *bitReader, xr []float32, gain float32) {
 	table, linbits := t.table, t.linbits
-	for ; len(is) >= 2; is = is[2:] {
-		w := r.window()
+	need := 21 + 2*linbits
+	// w holds the next bits, the first highest; valid of them are the data's.
+	var w uint64
+	valid, pos := 0, r.pos
+	for ; len(xr) >= 2; xr = xr[2:] {
+		if valid < need {
+			r.pos = pos
+			w, valid = r.window(), 57
+		}
 		v, n := table.lookup(w)
 		w <<= n & 63
 		used := int(n)
-		x, y := int32(v>>8), int32(v&0xff)
+		x, y := v>>8, v&0xff
 		if x == 15 && linbits > 0 {
-			x += int32(w >> ((64 - linbits) & 63))
+			x += uint32(w >> ((64 - linbits) & 63))
 			w <<= linbits & 63
 			used += linbits
 		}
-		x, w, nx := signed(x, w)
+		a, w2, na := signed(x, w, gain)
 		if y == 15 && linbits > 0 {
-			y += int32(w >> ((64 - linbits) & 63))
-			w <<= linbits & 63
+			y += uint32(w2 >> ((64 - linbits) & 63))
+			w2 <<= linbits & 63
 			used += linbits
 		}
-		y, _, ny := signed(y, w)
-		is[0], is[1] = x, y
-		r.pos += used + nx + ny
+		b, w3, nb := signed(y, w2, gain)
+		xr[0], xr[1] = a, b
+		w = w3
+		used += int(na + nb)
+		pos += used
+		valid -= used
 	}
+	r.pos = pos
 }
 
-// four decodes one quadruple of count1.
-func (t huffTable) four(r *bitReader, is *[4]int32) {
+// four decodes one quadruple of count1, whose values are 0, 1 and -1.
+func (t huffTable) four(r *bitReader, xr *[4]float32) {
 	w := r.window()
 	v, n := t.lookup(w)
 	w <<= n & 63
-	a, w, na := signed(int32(v>>3&1), w)
-	b, w, nb := signed(int32(v>>2&1), w)
-	c, w, nc := signed(int32(v>>1&1), w)
-	d, _, nd := signed(int32(v&1), w)
-	is[0], is[1], is[2], is[3] = a, b, c, d
-	r.pos += int(n) + na + nb + nc + nd
+	a, w, na := signed(v>>3&1, w, 1)
+	b, w, nb := signed(v>>2&1, w, 1)
+	c, w, nc := signed(v>>1&1, w, 1)
+	d, _, nd := signed(v&1, w, 1)
+	xr[0], xr[1], xr[2], xr[3] = a, b, c, d
+	r.pos += int(n + na + nb + nc + nd)
 }
 
 // bigTable is one value of table_select: a code table and its linbits.

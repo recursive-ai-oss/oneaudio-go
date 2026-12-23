@@ -43,7 +43,6 @@ type Decoder struct {
 	sf             [2][maxBands]uint8
 	illegal        [maxBands]int
 	intensityScale int
-	is             [2][granuleLines]int32
 	lines          [2]int
 	xr             [2][granuleLines]float32
 	tmp            [granuleLines]float32
@@ -188,9 +187,8 @@ func (d *Decoder) frame(h Header, packet []byte) error {
 			partEnd := r.pos + c.part23Length
 			d.bands.set(h, c)
 			d.scalefactors(&r, h, gr, ch, c, &d.bands)
-			d.lines[ch] = d.huffman(&r, h, partEnd, c, &d.bands, &d.is[ch])
+			d.lines[ch] = d.huffman(&r, h, partEnd, c, &d.bands, ch)
 			r.pos = partEnd
-			d.requantize(c, &d.bands, ch, d.lines[ch])
 		}
 		// The band list is now that of the last channel, which is the one
 		// intensity stereo goes by.
