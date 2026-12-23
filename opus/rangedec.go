@@ -124,6 +124,21 @@ func (d *rangeDecoder) binary(f uint8) bool {
 	return one
 }
 
+// signed decodes a sign as binary does, and returns v when it is the second
+// symbol and -v when it is the first. Signs are coin tosses, so this takes no
+// branch on them.
+func (d *rangeDecoder) signed(v int32, f uint8) int32 {
+	s := (d.rng >> 8) * uint32(f)
+	rest, below := bits.Sub32(d.val, s, 0)
+	one := -below // all ones for the second symbol
+	d.val = rest + s&one
+	other := d.rng - s
+	d.rng = other ^ (other^s)&one
+	d.normalize()
+	neg := int32(^one)
+	return (v ^ neg) - neg
+}
+
 // uint decodes a number below ft, which is at least 2 (RFC 6716 4.1.5).
 func (d *rangeDecoder) uint(ft uint32) uint32 {
 	ft--

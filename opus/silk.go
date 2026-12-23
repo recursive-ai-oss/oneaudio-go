@@ -764,8 +764,8 @@ func decodePulses(d *rangeDecoder, pulses *[maxFrameLength]int32, signalType, qu
 		sign := base[min(p&0x1f, 6)]
 		out := pulses[16*i : 16*i+16]
 		for j, v := range out {
-			if v > 0 && !d.binary(sign) {
-				out[j] = -v
+			if v > 0 {
+				out[j] = d.signed(v, sign)
 			}
 		}
 	}
