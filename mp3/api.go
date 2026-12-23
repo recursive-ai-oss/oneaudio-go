@@ -37,7 +37,7 @@ type Preroll = core.Preroll
 
 // Error is an error about the input, found with errors.As. Its fields are:
 //
-//	Codec  Codec  // zero if the codec is not known
+//	Codec  Codec      // zero if the codec is not known
 //	Offset int64      // bytes from where the input starts, or -1 if unknown, as for packets
 //	Reason string     // detail for people; its wording may change
 //	Err    error      // ErrFormat, ErrLimit or errors.ErrUnsupported
