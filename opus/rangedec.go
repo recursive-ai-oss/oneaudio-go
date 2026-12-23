@@ -169,14 +169,38 @@ func (d *rangeDecoder) tell() int { return d.total - bits.Len32(d.rng) }
 func (d *rangeDecoder) tellFrac() int {
 	l := bits.Len32(d.rng)
 	r := d.rng >> (l - 16)
+	// The top bits of r give the eighth, or the one before it.
+	b := r>>12 - 8
+	if r >= fracBounds[b&7] {
+		b++
+	}
+	return d.total<<bitRes - (l<<bitRes + int(b))
+}
+
+// log2Eighths is the three bits of fraction that RFC 6716 4.1.6 takes from a
+// 16-bit r by squaring it three times.
+func log2Eighths(r uint32) (l int) {
 	for range bitRes {
 		r = r * r >> 15
 		b := r >> 16
 		l = l<<1 | int(b)
 		r >>= b
 	}
-	return d.total<<bitRes - l
+	return l
 }
+
+// fracBounds holds, for each eighth of the range of r, the value from which
+// log2Eighths is the next one up.
+var fracBounds = func() (t [8]uint32) {
+	for i := range t {
+		r := uint32(8+i) << 12
+		for r < uint32(9+i)<<12 && log2Eighths(r) <= i {
+			r++
+		}
+		t[i] = r
+	}
+	return t
+}()
 
 // laplace decodes a value with the two-sided geometric model of the CELT coarse
 // energy (RFC 6716 4.3.2.1); fs is the frequency of zero and decay the ratio of

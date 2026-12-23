@@ -57,7 +57,7 @@ func (s *celtDecoder) downsample() {
 	lp := s.pitch[:]
 	clear(lp)
 	for c := range s.channels {
-		x := &s.history[c]
+		x := s.history(c)
 		for i := 1; i < len(lp); i++ {
 			lp[i] += 0.5 * (0.5*(x[2*i-1]+x[2*i+1]) + x[2*i])
 		}

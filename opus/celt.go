@@ -21,12 +21,15 @@ type celtDecoder struct {
 	streamChannels int
 	start, end     int // coded bands
 
-	seed                uint32
-	period, periodOld   int
-	gain, gainOld       float32
-	tapset, tapsetOld   int
-	deemph              [2]float32
-	history             [2][celtHistory + celtOverlap]float32
+	seed              uint32
+	period, periodOld int
+	gain, gainOld     float32
+	tapset, tapsetOld int
+	deemph            [2]float32
+	// Each channel's history is the window of ring that starts at at, so that
+	// most frames move it forward instead of moving the samples down.
+	ring                [2][2*celtHistory + celtOverlap]float32
+	at                  int
 	lpc                 [2][lpcOrder]float32
 	energy, logE, logE2 bandEnergy
 	background          bandEnergy
@@ -51,6 +54,32 @@ func (s *celtDecoder) reset() {
 	*s = celtDecoder{channels: channels, streamChannels: stream, start: start, end: end}
 	for i := range s.logE {
 		s.logE[i], s.logE2[i] = -28, -28
+	}
+}
+
+// history is channel c's last celtHistory samples and the tail that overlaps
+// the next frame.
+func (s *celtDecoder) history(c int) *[celtHistory + celtOverlap]float32 {
+	return (*[celtHistory + celtOverlap]float32)(s.ring[c][s.at:])
+}
+
+// advance drops the oldest n samples of both channels' history, as if the
+// rest had moved down: the tail stays at celtHistory, and the n samples before
+// it are to be written.
+func (s *celtDecoder) advance(n int) {
+	for c := range s.channels {
+		tail := (*[celtOverlap]float32)(s.history(c)[celtHistory:])
+		if s.at+n > celtHistory {
+			copy(s.ring[c][:celtHistory-n], s.history(c)[n:])
+			copy(s.ring[c][celtHistory:], tail[:])
+		} else {
+			copy(s.ring[c][s.at+n+celtHistory:], tail[:])
+		}
+	}
+	if s.at+n > celtHistory {
+		s.at = 0
+	} else {
+		s.at += n
 	}
 }
 
@@ -148,9 +177,9 @@ func comb(y []float32, buf []float32, at, t0, t1, n int, g0, g1 float32, tap0, t
 // emit de-emphasises the newest n samples of each channel into pcm.
 func (s *celtDecoder) emit(pcm []float32, n int) {
 	const scale = 1.0 / 32768
-	left := s.history[0][celtHistory-n : celtHistory]
+	left := s.history(0)[celtHistory-n : celtHistory]
 	if s.channels == 2 {
-		right := s.history[1][celtHistory-n:][:len(left)]
+		right := s.history(1)[celtHistory-n:][:len(left)]
 		pcm = pcm[:2*len(left)]
 		l, r := s.deemph[0], s.deemph[1]
 		for j, x := range left {
@@ -248,7 +277,7 @@ func (s *celtDecoder) conceal(pcm []float32, lm int) {
 			freq := s.freq[c*n : (c+1)*n]
 			s.denormalize(freq, s.x[c*n:], amp[c*celtBands:], 1<<lm)
 			clear(freq[:int(celtEBands[s.start])<<lm])
-			s.inverse(freq, s.history[c][celtHistory-n:], false, lm)
+			s.inverse(freq, s.history(c)[celtHistory-n:], false, lm)
 		}
 	} else {
 		s.concealPitch(n)
@@ -274,7 +303,7 @@ func (s *celtDecoder) concealPitch(n int) {
 	pitch = max(combMinPeriod, min(pitch, maxPeriod))
 	const ov = celtOverlap
 	for c := range s.channels {
-		mem := &s.history[c]
+		mem := s.history(c)
 		out := mem[celtHistory-maxPeriod:]
 		exc := s.exc[:]
 		copy(exc, out[:maxPeriod])
@@ -494,9 +523,7 @@ func (s *celtDecoder) decodeFrame(d *rangeDecoder, pcm []float32, n int) {
 	for ch := range c {
 		s.denormalize(s.freq[ch*n:(ch+1)*n], s.x[ch*n:], amp[ch*celtBands:], m)
 	}
-	for ch := range cc {
-		copy(s.history[ch][:celtHistory-n], s.history[ch][n:celtHistory])
-	}
+	s.advance(n)
 	for ch := range c {
 		clear(s.freq[ch*n : ch*n+m*int(celtEBands[start])])
 	}
@@ -509,15 +536,15 @@ func (s *celtDecoder) decodeFrame(d *rangeDecoder, pcm []float32, n int) {
 		}
 	}
 	// The tail of the last frame sits at celtHistory, past the samples just
-	// shifted, and overlaps the start of this one.
+	// moved, and overlaps the start of this one.
 	for ch := range cc {
-		s.inverse(s.freq[ch*n:(ch+1)*n], s.history[ch][celtHistory-n:], transient != 0, lm)
+		s.inverse(s.freq[ch*n:(ch+1)*n], s.history(ch)[celtHistory-n:], transient != 0, lm)
 	}
 
 	for ch := range cc {
 		s.period = max(s.period, combMinPeriod)
 		s.periodOld = max(s.periodOld, combMinPeriod)
-		buf := s.history[ch][:]
+		buf := s.history(ch)[:]
 		at := celtHistory - n
 		// The filter is recursive, so it runs in place.
 		comb(buf[at:], buf, at, s.periodOld, s.period, celtShort, s.gainOld, s.gain, s.tapsetOld, s.tapset, celtOverlap)

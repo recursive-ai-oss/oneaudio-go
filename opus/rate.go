@@ -128,24 +128,35 @@ func allocate(a *allocation, d *rangeDecoder, start, end int, offsets, caps *ban
 		}
 	}
 	const vectors = 11
-	vector := func(v, j int) int { return channels * width(j) * int(celtAllocation[v][j]) << lm >> 2 }
+	var widths bandInts // of all channels
+	for j := start; j < end; j++ {
+		widths[j] = channels * width(j)
+	}
+	vector := func(v, j int) int { return widths[j] * int(celtAllocation[v][j]) << lm >> 2 }
 	lo, hi := 1, vectors-1
 	for lo <= hi {
-		done := false
 		sum := 0
 		mid := (lo + hi) >> 1
-		for j := end - 1; j >= start; j-- {
-			b := vector(mid, j)
+		row := &celtAllocation[mid]
+		at := func(j int) int {
+			b := widths[j] * int(row[j]) << lm >> 2
 			if b > 0 {
 				b = max(0, b+trims[j])
 			}
-			b += offsets[j]
-			if b >= thresh[j] || done {
-				done = true
-				sum += min(b, caps[j])
-			} else if b >= channels<<bitRes {
+			return b + offsets[j]
+		}
+		j := end - 1
+		for ; j >= start; j-- {
+			b := at(j)
+			if b >= thresh[j] {
+				break
+			}
+			if b >= channels<<bitRes {
 				sum += channels << bitRes
 			}
+		}
+		for ; j >= start; j-- {
+			sum += min(at(j), caps[j])
 		}
 		if sum > total {
 			hi = mid - 1
@@ -184,21 +195,36 @@ func allocate(a *allocation, d *rangeDecoder, start, end int, offsets, caps *ban
 		stereo = 1
 	}
 	logM := lm << bitRes
+	// sumAt is the allocation a fraction x of the way from one vector to the
+	// other. From the top, bands below their threshold get the least they can
+	// use; from the first band that reaches it, every band gets its share.
+	b1s, b2s := bits1[start:end], bits2[start:end]
+	b2s = b2s[:len(b1s)]
+	ths, cps := thresh[start:end], caps[start:end]
+	ths, cps = ths[:len(b1s)], cps[:len(b1s)]
 	sumAt := func(x int, out *bandInts) int {
 		sum := 0
-		done := false
-		for j := end - 1; j >= start; j-- {
-			t := bits1[j] + x*bits2[j]>>allocSteps
-			if t >= thresh[j] || done {
-				done = true
-			} else if t >= floor {
+		j := len(b1s) - 1
+		for ; j >= 0; j-- {
+			t := b1s[j] + x*b2s[j]>>allocSteps
+			if t >= ths[j] {
+				break
+			}
+			if t >= floor {
 				t = floor
 			} else {
 				t = 0
 			}
-			t = min(t, caps[j])
+			t = min(t, cps[j])
 			if out != nil {
-				out[j] = t
+				out[start+j] = t
+			}
+			sum += t
+		}
+		for ; j >= 0; j-- {
+			t := min(b1s[j]+x*b2s[j]>>allocSteps, cps[j])
+			if out != nil {
+				out[start+j] = t
 			}
 			sum += t
 		}
