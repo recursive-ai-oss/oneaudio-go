@@ -42,6 +42,8 @@ func NewDCT4(m int, scale float64) *DCT4 {
 	return t
 }
 
+//go:generate go run gen.go
+
 // Transform writes the M values of the transform of in to out. work needs a
 // length of at least M/2. out may be in itself.
 //
@@ -50,6 +52,14 @@ func NewDCT4(m int, scale float64) *DCT4 {
 func (t *DCT4) Transform(out, in []float32, work []complex64) {
 	m, h := t.m, t.m/2
 	in, out, work = in[:m], out[:m], work[:h]
+	switch m {
+	case 32:
+		dct4x32((*[32]float32)(out), (*[32]float32)(in), (*[16]complex64)(t.pre), (*[16]complex64)(t.post))
+		return
+	case 64:
+		dct4x64((*[64]float32)(out), (*[64]float32)(in), (*[32]complex64)(t.pre), (*[32]complex64)(t.post))
+		return
+	}
 	// An FFT of M/2 complex points does the work.
 	pre, reverse := t.pre[:h], t.reverse[:h]
 	for n, w := range pre {
