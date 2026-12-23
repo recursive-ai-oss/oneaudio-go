@@ -137,22 +137,11 @@ func sqrt32(x float32) float32 { return float32(math.Sqrt(float64(x))) }
 
 // renormalize scales x to the norm gain.
 func renormalize(x []float32, gain float32) {
-	// Four sums side by side, so that an addition does not wait for the one
-	// before it.
-	a, b, c, d := float32(1e-15), float32(0), float32(0), float32(0)
-	rest := x
-	for len(rest) >= 4 {
-		v := (*[4]float32)(rest)
-		a += v[0] * v[0]
-		b += v[1] * v[1]
-		c += v[2] * v[2]
-		d += v[3] * v[3]
-		rest = rest[4:]
+	e := float32(1e-15)
+	for _, v := range x {
+		e += v * v
 	}
-	for _, v := range rest {
-		a += v * v
-	}
-	scale(x, x, gain/sqrt32((a+b)+(c+d)))
+	scale(x, x, gain/sqrt32(e))
 }
 
 // rotate is one pass of the spreading rotation: forwards over every pair of
