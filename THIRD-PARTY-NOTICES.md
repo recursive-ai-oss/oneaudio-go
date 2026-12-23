@@ -44,3 +44,22 @@ LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
 NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
+
+## Numeric tables from other specifications
+
+The decoders are original code. These numeric tables, which the formats define,
+come from published specifications:
+
+- `aac`: the codebooks, scale factor band offsets, windows and the tables of
+  spectral band replication and parametric stereo appear in 3GPP TS 26.410, the
+  floating-point reference of the Enhanced aacPlus codec, which refers to
+  ISO/IEC 14496-3.
+- `mp3`: the tables of ISO/IEC 11172-3 and 13818-3 as listed in M. Sieler and
+  R. Sperschneider, "MPEG-Layer3 Bitstream Syntax and Decoding" (1997).
+- `vorbis`: the floor table of the Vorbis I specification by the Xiph.Org
+  Foundation.
+
+## Test files
+
+The audio files under the `testdata` directories were encoded from generated
+tones, clicks and noise. None is taken from a recording or a collection.
