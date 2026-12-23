@@ -117,7 +117,7 @@ func openPion(in *Input) (Stream, error) {
 
 var opusDecoders = []Decoder{
 	ours(oneaudio.Opus),
-	{Name: "tphakala/go-opus", Output: "int16", Open: openTphakalaOpus, Seek: openTphakalaOpus,
+	{Name: "tphakala/go-opus", Output: "int16", Asm: asmEnv, Open: openTphakalaOpus, Seek: openTphakalaOpus,
 		Packets: func(in *Input) (Packets, error) {
 			ch := in.Channels
 			d, err := tpopus.NewDecoder(opusRate, ch)
@@ -147,7 +147,7 @@ var opusDecoders = []Decoder{
 			}
 			return p, nil
 		}},
-	{Name: "pion/opus", Output: "float32", Open: openPion,
+	{Name: "pion/opus", Output: "float32", Asm: asmPurego, Open: openPion,
 		Packets: func(in *Input) (Packets, error) {
 			ch := in.Channels
 			d, err := pion.NewDecoderWithOutput(opusRate, ch)

@@ -35,6 +35,12 @@ func TestCorrect(t *testing.T) {
 		t.Run(r.Name, func(t *testing.T) {
 			in := load(t, r)
 			for _, d := range Decoders[r.Codec] {
+				if asmOnly && d.Asm == "" {
+					continue
+				}
+				if d.Asm != "" {
+					fmt.Printf("ASM\t%s\t%s\n", d.Name, d.Asm)
+				}
 				for _, op := range ops(d) {
 					v := Check(in, d, op)
 					status, detail := "ok", v.Detail
