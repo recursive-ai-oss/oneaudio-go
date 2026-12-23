@@ -81,12 +81,17 @@ func interpolate12(out, buf []int16) {
 }
 
 func interpolate16(out, buf []int16) {
+	c0, c4, c8 := &resamplerTaps[0], &resamplerTaps[4], &resamplerTaps[8]
 	for i := 0; len(out) >= 3; i += 2 {
 		p := (*[9]int16)(buf[i:])
+		p0, p1, p2, p3, p4, p5, p6, p7, p8 := int32(p[0]), int32(p[1]), int32(p[2]), int32(p[3]), int32(p[4]), int32(p[5]), int32(p[6]), int32(p[7]), int32(p[8])
+		v0 := p0*c0[0] + p1*c0[1] + p2*c0[2] + p3*c0[3] + p4*c0[4] + p5*c0[5] + p6*c0[6] + p7*c0[7]
+		v1 := p0*c8[0] + p1*c8[1] + p2*c8[2] + p3*c8[3] + p4*c8[4] + p5*c8[5] + p6*c8[6] + p7*c8[7]
+		v2 := p1*c4[0] + p2*c4[1] + p3*c4[2] + p4*c4[3] + p5*c4[4] + p6*c4[5] + p7*c4[6] + p8*c4[7]
 		o := (*[3]int16)(out)
-		o[0] = taps((*[8]int16)(p[:8]), &resamplerTaps[0])
-		o[1] = taps((*[8]int16)(p[:8]), &resamplerTaps[8])
-		o[2] = taps((*[8]int16)(p[1:]), &resamplerTaps[4])
+		o[0] = sat16(rshiftRound(v0, 15))
+		o[1] = sat16(rshiftRound(v1, 15))
+		o[2] = sat16(rshiftRound(v2, 15))
 		out = out[3:]
 	}
 }

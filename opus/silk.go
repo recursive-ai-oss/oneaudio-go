@@ -859,52 +859,62 @@ func lpcStep(hist []int32, n int, a []int16) int32 {
 // lpcSynthesis10 adds the prediction of order 10 to the residual res: h
 // holds 10 past values in Q10 followed by room for one new value for each of
 // res. Every product is truncated on its own.
+//
+// The sum runs from the oldest value to the newest, which is kept in a
+// register, so that each sample waits as little as possible for the last one.
 func lpcSynthesis10(h, res []int32, a []int16) {
 	c := (*[10]int16)(a)
 	h = h[:len(res)+10]
+	last := h[9]
 	for i, r := range res {
 		p := (*[10]int32)(h[i:])
 		pred := 5 +
-			int32(int64(p[9])*int64(c[0])>>16) +
-			int32(int64(p[8])*int64(c[1])>>16) +
-			int32(int64(p[7])*int64(c[2])>>16) +
-			int32(int64(p[6])*int64(c[3])>>16) +
-			int32(int64(p[5])*int64(c[4])>>16) +
-			int32(int64(p[4])*int64(c[5])>>16) +
-			int32(int64(p[3])*int64(c[6])>>16) +
-			int32(int64(p[2])*int64(c[7])>>16) +
+			int32(int64(p[0])*int64(c[9])>>16) +
 			int32(int64(p[1])*int64(c[8])>>16) +
-			int32(int64(p[0])*int64(c[9])>>16)
-		h[i+10] = r + pred<<4
+			int32(int64(p[2])*int64(c[7])>>16) +
+			int32(int64(p[3])*int64(c[6])>>16) +
+			int32(int64(p[4])*int64(c[5])>>16) +
+			int32(int64(p[5])*int64(c[4])>>16) +
+			int32(int64(p[6])*int64(c[3])>>16) +
+			int32(int64(p[7])*int64(c[2])>>16) +
+			int32(int64(p[8])*int64(c[1])>>16) +
+			int32(int64(last)*int64(c[0])>>16)
+		last = r + pred<<4
+		h[i+10] = last
 	}
 }
 
 // lpcSynthesis16 adds the prediction of order 16 to the residual res: h
 // holds 16 past values in Q10 followed by room for one new value for each of
 // res. Every product is truncated on its own.
+//
+// The sum runs from the oldest value to the newest, which is kept in a
+// register, so that each sample waits as little as possible for the last one.
 func lpcSynthesis16(h, res []int32, a []int16) {
 	c := (*[16]int16)(a)
 	h = h[:len(res)+16]
+	last := h[15]
 	for i, r := range res {
 		p := (*[16]int32)(h[i:])
 		pred := 8 +
-			int32(int64(p[15])*int64(c[0])>>16) +
-			int32(int64(p[14])*int64(c[1])>>16) +
-			int32(int64(p[13])*int64(c[2])>>16) +
-			int32(int64(p[12])*int64(c[3])>>16) +
-			int32(int64(p[11])*int64(c[4])>>16) +
-			int32(int64(p[10])*int64(c[5])>>16) +
-			int32(int64(p[9])*int64(c[6])>>16) +
-			int32(int64(p[8])*int64(c[7])>>16) +
-			int32(int64(p[7])*int64(c[8])>>16) +
-			int32(int64(p[6])*int64(c[9])>>16) +
-			int32(int64(p[5])*int64(c[10])>>16) +
-			int32(int64(p[4])*int64(c[11])>>16) +
-			int32(int64(p[3])*int64(c[12])>>16) +
-			int32(int64(p[2])*int64(c[13])>>16) +
+			int32(int64(p[0])*int64(c[15])>>16) +
 			int32(int64(p[1])*int64(c[14])>>16) +
-			int32(int64(p[0])*int64(c[15])>>16)
-		h[i+16] = r + pred<<4
+			int32(int64(p[2])*int64(c[13])>>16) +
+			int32(int64(p[3])*int64(c[12])>>16) +
+			int32(int64(p[4])*int64(c[11])>>16) +
+			int32(int64(p[5])*int64(c[10])>>16) +
+			int32(int64(p[6])*int64(c[9])>>16) +
+			int32(int64(p[7])*int64(c[8])>>16) +
+			int32(int64(p[8])*int64(c[7])>>16) +
+			int32(int64(p[9])*int64(c[6])>>16) +
+			int32(int64(p[10])*int64(c[5])>>16) +
+			int32(int64(p[11])*int64(c[4])>>16) +
+			int32(int64(p[12])*int64(c[3])>>16) +
+			int32(int64(p[13])*int64(c[2])>>16) +
+			int32(int64(p[14])*int64(c[1])>>16) +
+			int32(int64(last)*int64(c[0])>>16)
+		last = r + pred<<4
+		h[i+16] = last
 	}
 }
 
