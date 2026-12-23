@@ -6,10 +6,10 @@ import (
 	"math/bits"
 )
 
-// DCT4 is the type IV discrete cosine transform of M values, M a power of two
-// of at least 4:
+// DCT4 is the type-IV cosine transform of M values, M a power of two of at
+// least 4:
 //
-//	y[n] = scale * sum over k < M of x[k] * cos(pi/M * (n + 1/2) * (k + 1/2))
+//	X[n] = scale * sum over k < M of x[k] * cos(pi/M * (n + 1/2) * (k + 1/2))
 //
 // It holds only tables, so one value serves any number of goroutines; the
 // caller provides the scratch space.
@@ -17,8 +17,8 @@ type DCT4 struct {
 	m       int
 	pre     []complex64 // rotation before the FFT, with the scale
 	post    []complex64 // rotation after it
-	twiddle []complex64 // FFT twiddles, stage by stage
-	reverse []uint16    // bit-reversal permutation
+	fft     fft
+	reverse []uint16 // bit-reversal permutation
 }
 
 // NewDCT4 returns the transform of m values.
@@ -38,39 +38,42 @@ func NewDCT4(m int, scale float64) *DCT4 {
 		t.post = append(t.post, rot(-math.Pi*float64(n)/float64(m), 1))
 		t.reverse = append(t.reverse, bits.Reverse16(uint16(n))>>shift)
 	}
-	for size := 2; size <= h; size *= 2 {
-		for k := range size / 2 {
-			t.twiddle = append(t.twiddle, rot(-2*math.Pi*float64(k)/float64(size), 1))
-		}
-	}
+	t.fft = newFFT(h)
 	return t
 }
 
+//go:generate go run gen.go
+
 // Transform writes the M values of the transform of in to out. work needs a
 // length of at least M/2. out may be in itself.
+//
+// The complex arithmetic is written out on float32 parts, here and in the FFT:
+// Go computes complex64 products in float64, at several times the cost.
 func (t *DCT4) Transform(out, in []float32, work []complex64) {
 	m, h := t.m, t.m/2
 	in, out, work = in[:m], out[:m], work[:h]
+	switch m {
+	case 32:
+		dct4x32((*[32]float32)(out), (*[32]float32)(in), (*[16]complex64)(t.pre), (*[16]complex64)(t.post))
+		return
+	case 64:
+		dct4x64((*[64]float32)(out), (*[64]float32)(in), (*[32]complex64)(t.pre), (*[32]complex64)(t.post))
+		return
+	}
 	// An FFT of M/2 complex points does the work.
-	for n := range h {
-		work[t.reverse[n]] = complex(in[2*n], in[m-1-2*n]) * t.pre[n]
+	pre, reverse := t.pre[:h], t.reverse[:h]
+	for n, w := range pre {
+		a, b := in[2*n], in[m-1-2*n]
+		wr, wi := real(w), imag(w)
+		work[reverse[n]] = complex(a*wr-b*wi, a*wi+b*wr)
 	}
-	tw := t.twiddle
-	for half := 1; half < h; half *= 2 {
-		w := tw[:half]
-		tw = tw[half:]
-		for start := 0; start < h; start += 2 * half {
-			a, b := work[start:start+half], work[start+half:start+2*half]
-			for k, x := range a {
-				y := b[k] * w[k]
-				a[k], b[k] = x+y, x-y
-			}
-		}
-	}
-	for k := range h {
-		z := work[k] * t.post[k]
-		out[2*k] = real(z)
-		out[m-1-2*k] = -imag(z)
+	t.fft.transform(work)
+	post := t.post[:len(work)]
+	for k, z := range work {
+		w := post[k]
+		zr, zi, wr, wi := real(z), imag(z), real(w), imag(w)
+		out[2*k] = zr*wr - zi*wi
+		out[m-1-2*k] = -(zr*wi + zi*wr)
 	}
 }
 

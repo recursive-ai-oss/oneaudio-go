@@ -62,6 +62,7 @@ var sfbBands = [13]struct{ long, short []uint16 }{
 
 var (
 	longTransform  = dsp.NewIMDCT(frameSize, 1.0/frameSize)
+	longCosine     = dsp.NewDCT4(frameSize, 1.0/frameSize)
 	shortTransform = dsp.NewIMDCT(shortSize, 1.0/shortSize)
 
 	// The rising halves of the windows, by window_shape: sine, then
@@ -117,29 +118,29 @@ func (c *channel) dequantize() {
 			gain := power2(int(c.scale[i]) - 100)
 			from, to := int(info.offsets[b]), int(info.offsets[b+1])
 			for w := window; w < window+info.groupLen[g]; w++ {
-				x := c.spec[w*shortSize+from : w*shortSize+to]
-				for k, q := range c.quant[w*shortSize+from : w*shortSize+to] {
-					n := q
-					if n < 0 {
-						n = -n
-					}
-					var v float32
-					if int(n) < len(pow43) {
-						v = pow43[n]
-					} else {
-						v = float32(math.Pow(float64(n), 4.0/3))
-					}
-					if q < 0 {
-						v = -v
-					}
-					x[k] = v * gain
-				}
+				scaleBand(c.spec[w*shortSize+from:w*shortSize+to], c.quant[w*shortSize+from:w*shortSize+to], gain)
 			}
 		}
 		window += info.groupLen[g]
 	}
 	// Pulses can land above max_sfb, where no scalefactor applies; those values
 	// stay zero.
+}
+
+// scaleBand sets x to sign(q) * |q|^(4/3) * gain.
+func scaleBand(x []float32, q []int32, gain float32) {
+	x = x[:len(q)]
+	for k, v := range q {
+		sign := v >> 31
+		n := uint32((v ^ sign) - sign)
+		var m float32
+		if n < uint32(len(pow43)) {
+			m = pow43[n&uint32(len(pow43)-1)]
+		} else {
+			m = float32(math.Pow(float64(n), 4.0/3))
+		}
+		x[k] = math.Float32frombits(math.Float32bits(m)^uint32(v)&(1<<31)) * gain
+	}
 }
 
 // noise fills one band of one window with noise of energy 2^(e/2), advancing
@@ -228,11 +229,15 @@ func (d *Decoder) jointStereo() {
 			for w := window; w < window+info.groupLen[g]; w++ {
 				l := left.spec[w*shortSize+from : w*shortSize+to]
 				r := right.spec[w*shortSize+from : w*shortSize+to]
-				for k, x := range l {
-					if intensity {
+				r = r[:len(l)]
+				if intensity {
+					for k, x := range l {
 						r[k] = x * gain
-					} else {
-						l[k], r[k] = x+r[k], x-r[k]
+					}
+				} else {
+					for k, x := range l {
+						y := r[k]
+						l[k], r[k] = x+y, x-y
 					}
 				}
 			}
@@ -293,7 +298,28 @@ func (d *Decoder) shapeNoise(c *channel) {
 	}
 }
 
-// filterbank turns the spectrum of c into its next frameSize time samples.
+// overlapAdd is the long window sequence, from the cosine transform u of the
+// spectrum: of the 2M samples of the inverse MDCT, n < M/2 are u[n+M/2], the
+// next M are -u[3M/2-1-n] and the rest -u[n-3M/2]. The first M, under the
+// rising window, are added to what the last block left, and the others, under
+// the falling one, are left for the next.
+func overlapAdd(out, overlap, u *[frameSize]float32, rise, fall []float32) {
+	const h = frameSize / 2
+	u0, u1 := (*[h]float32)(u[:h]), (*[h]float32)(u[h:])
+	o0, o1 := (*[h]float32)(out[:h]), (*[h]float32)(out[h:])
+	v0, v1 := (*[h]float32)(overlap[:h]), (*[h]float32)(overlap[h:])
+	r0, r1 := (*[h]float32)(rise[:h]), (*[h]float32)(rise[h:])
+	f0, f1 := (*[h]float32)(fall[:h]), (*[h]float32)(fall[h:])
+	for j := range h {
+		k := (h - 1 - j) & (h - 1) // h-1-j, and no bounds check
+		o0[j] = v0[j] + u1[j]*r0[j]
+		o1[j] = v1[j] - u1[k]*r1[j]
+		v0[j] = -u0[k] * f1[k]
+		v1[j] = -u0[j] * f0[k]
+	}
+}
+
+// filterbank turns the spectrum of c of c into its next frameSize time samples.
 func (d *Decoder) filterbank(c *channel) {
 	info := &c.info
 	out := &c.time
@@ -318,6 +344,10 @@ func (d *Decoder) filterbank(c *channel) {
 			out[i] = c.overlap[i] + z[i]
 		}
 		copy(c.overlap[:], z[frameSize:])
+	} else if info.sequence == onlyLong {
+		u := (*[frameSize]float32)(d.window[:])
+		longCosine.Transform(u[:], c.spec[:], d.work[:])
+		overlapAdd(out, &c.overlap, u, longWindows[c.prevShape], long)
 	} else {
 		y := &d.window
 		longTransform.Transform(y[:], c.spec[:], d.work[:])
@@ -354,17 +384,33 @@ func (d *Decoder) filterbank(c *channel) {
 	// Damaged data can ask for any level. Holding it to 16 times full scale
 	// keeps everything that follows finite.
 	const limit = 16 * 32768
-	for _, b := range [2]*[frameSize]float32{out, &c.overlap} {
-		for i, v := range b {
-			if !(v >= -limit && v <= limit) {
-				switch {
-				case v > limit:
-					b[i] = limit
-				case v < -limit:
-					b[i] = -limit
-				default:
-					b[i] = 0
-				}
+	hold(out, limit)
+	hold(&c.overlap, limit)
+}
+
+// hold limits the values to within limit of zero and replaces NaNs with zero.
+// Values almost never need it, so one pass over their bits, in which a NaN is
+// above every number, comes first.
+func hold(b *[frameSize]float32, limit float32) {
+	var most uint32
+	for i := 0; i < len(b); i += 4 {
+		p := (*[4]float32)(b[i:])
+		x := max(math.Float32bits(p[0])&^(1<<31), math.Float32bits(p[1])&^(1<<31))
+		y := max(math.Float32bits(p[2])&^(1<<31), math.Float32bits(p[3])&^(1<<31))
+		most = max(most, x, y)
+	}
+	if most <= math.Float32bits(limit) {
+		return
+	}
+	for i, v := range b {
+		if !(v >= -limit && v <= limit) {
+			switch {
+			case v > limit:
+				b[i] = limit
+			case v < -limit:
+				b[i] = -limit
+			default:
+				b[i] = 0
 			}
 		}
 	}

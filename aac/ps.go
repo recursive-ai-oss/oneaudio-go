@@ -39,7 +39,23 @@ var (
 	}()
 )
 
-func pair32(re, im float32) complex64 { return complex(re, im) }
+// The phase rotations of the all-pass chains, as complex numbers: per QMF band
+// and per sub-band, the delay's and then each link's.
+var (
+	psBandPhase, psBandLinks       = phaseTables(psPhaseRe[:], psPhaseIm[:], [links][]float32{psLinkRe[0][:], psLinkRe[1][:], psLinkRe[2][:]}, [links][]float32{psLinkIm[0][:], psLinkIm[1][:], psLinkIm[2][:]})
+	psSubBandPhase, psSubBandLinks = phaseTables(psSubPhaseRe[:], psSubPhaseIm[:], [links][]float32{psSubLinkRe[0][:], psSubLinkRe[1][:], psSubLinkRe[2][:]}, [links][]float32{psSubLinkIm[0][:], psSubLinkIm[1][:], psSubLinkIm[2][:]})
+)
+
+func phaseTables(re, im []float32, linkRe, linkIm [links][]float32) (delay []complex64, chain [][links]complex64) {
+	delay, chain = make([]complex64, len(re)), make([][links]complex64, len(re))
+	for k := range re {
+		delay[k] = complex(re[k], im[k])
+		for m := range links {
+			chain[k][m] = complex(linkRe[m][k], linkIm[m][k])
+		}
+	}
+	return delay, chain
+}
 
 // decorrelator is the all-pass chain of one band.
 type decorrelator struct {
@@ -48,12 +64,12 @@ type decorrelator struct {
 }
 
 func (a *decorrelator) filter(v, phase complex64, linkPhase *[links]complex64, decay float32, at *[links]int, pre int) complex64 {
-	a.pre[pre], v = v, a.pre[pre]*phase
+	a.pre[pre], v = v, times(a.pre[pre], phase)
 	for m := range links {
 		held := a.serial[m][at[m]]
-		g := complex(decay*linkGain[m], 0)
-		out := held*linkPhase[m] - g*v
-		a.serial[m][at[m]] = v + g*out
+		g := decay * linkGain[m]
+		out := times(held, linkPhase[m]) - scaled(v, g)
+		a.serial[m][at[m]] = v + scaled(out, g)
 		v = out
 	}
 	return v
@@ -265,17 +281,21 @@ func (p *psDecoder) process(x *[slotCount]slot, i, usb int) {
 	}
 	var eight [8]complex64
 	for q := range eight {
-		for m, f := range eightBand[q] {
-			eight[q] += p.hybrid[0][m] * f
+		var re, im float32
+		for m, f := range &eightBand[q] {
+			v := p.hybrid[0][m]
+			re += real(v)*real(f) - imag(v)*imag(f)
+			im += real(v)*imag(f) + imag(v)*real(f)
 		}
+		eight[q] = complex(re, im)
 	}
 	p.left = [hybridBands]complex64{eight[0], eight[1], eight[2] + eight[5], eight[3] + eight[4], eight[6], eight[7]}
 	for b := 1; b < hybridQMF; b++ {
 		w := &p.hybrid[b]
-		centre := 0.5 * w[6]
+		centre := scaled(w[6], 0.5)
 		var side complex64
 		for n, c := range psTwoBandFilter {
-			side += complex(float32(c), 0) * w[2*n+1]
+			side += scaled(w[2*n+1], float32(c))
 		}
 		p.left[4+2*b], p.left[5+2*b] = centre+side, centre-side
 	}
@@ -304,16 +324,11 @@ func (p *psDecoder) process(x *[slotCount]slot, i, usb int) {
 	}
 
 	for g := range psGroups {
-		ratio := complex(damp[psBin[g]], 0)
+		ratio := damp[psBin[g]]
 		if g < hybridBands {
 			k := psEdges[g]
-			phases := [links]complex64{}
-			for m := range phases {
-				phases[m] = pair32(float32(psSubLinkRe[m][k]), float32(psSubLinkIm[m][k]))
-			}
-			v := p.sub[k].filter(p.left[k], pair32(float32(psSubPhaseRe[k]), float32(psSubPhaseIm[k])),
-				&phases, 1, &p.linkAt, p.preAt)
-			p.right[k] = ratio * v
+			v := p.sub[k].filter(p.left[k], psSubBandPhase[k], &psSubBandLinks[k], 1, &p.linkAt, p.preAt)
+			p.right[k] = scaled(v, ratio)
 			continue
 		}
 		for band := psEdges[g]; band < min(usb, psEdges[g+1]); band++ {
@@ -333,14 +348,9 @@ func (p *psDecoder) process(x *[slotCount]slot, i, usb int) {
 				if band > hybridQMF {
 					decay = 1.15 - 0.05*float32(band)
 				}
-				phases := [links]complex64{}
-				for m := range phases {
-					phases[m] = pair32(float32(psLinkRe[m][k]), float32(psLinkIm[m][k]))
-				}
-				v = p.qmf[k].filter(mono[band], pair32(float32(psPhaseRe[k]), float32(psPhaseIm[k])),
-					&phases, decay, &p.linkAt, p.preAt)
+				v = p.qmf[k].filter(mono[band], psBandPhase[k], &psBandLinks[k], decay, &p.linkAt, p.preAt)
 			}
-			other[band] = ratio * v
+			other[band] = scaled(v, ratio)
 		}
 	}
 	p.preAt ^= 1
@@ -354,16 +364,16 @@ func (p *psDecoder) process(x *[slotCount]slot, i, usb int) {
 		for i := range h {
 			h[i] += p.step[g][i]
 		}
-		h11, h12, h21, h22 := complex(h[0], 0), complex(h[1], 0), complex(h[2], 0), complex(h[3], 0)
+		h11, h12, h21, h22 := h[0], h[1], h[2], h[3]
 		if g < hybridBands {
 			k := psEdges[g]
 			s, d := p.left[k], p.right[k]
-			p.left[k], p.right[k] = h11*s+h21*d, h12*s+h22*d
+			p.left[k], p.right[k] = scaled(s, h11)+scaled(d, h21), scaled(s, h12)+scaled(d, h22)
 			continue
 		}
 		for band := psEdges[g]; band < min(usb, psEdges[g+1]); band++ {
 			s, d := mono[band], other[band]
-			mono[band], other[band] = h11*s+h21*d, h12*s+h22*d
+			mono[band], other[band] = scaled(s, h11)+scaled(d, h21), scaled(s, h12)+scaled(d, h22)
 		}
 	}
 

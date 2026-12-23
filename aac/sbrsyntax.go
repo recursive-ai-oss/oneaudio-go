@@ -105,6 +105,7 @@ type sbrFrame struct {
 	badHeader bool // the header gives no usable frequency tables
 	hasData   bool // data was parsed against a header
 	ok        bool // and was sound
+	lost      bool // the header in use turned out not to be the data's
 	hasPS     bool
 	header    sbrHeader
 	bands     bandTables
@@ -121,7 +122,16 @@ type sbrParser struct {
 	header     sbrHeader
 	bands      bandTables
 	ps         psHeader
+	unfit      int // payloads in a row that do not fit the header
 }
+
+// maxUnfit is how many payloads in a row may fail to parse before the header
+// they are read against is given up. One or two are damage, to be concealed;
+// more mean that the header is not theirs, as where two streams are joined and
+// the second has yet to send its own. Keeping it would conceal from then on,
+// with the core cut off at the old crossover, and would now and then take for
+// sound what happens to parse.
+const maxUnfit = 3
 
 // seek readies the parser for payloads out of order. A stream that began with
 // a header keeps the last one, so that a seek into a stream that sends it
@@ -131,6 +141,7 @@ func (p *sbrParser) seek() {
 	if !p.leading {
 		p.haveHeader = false
 	}
+	p.unfit = 0
 }
 
 // parse reads the payload of a fill element, extension type included, into f.
@@ -170,6 +181,11 @@ func (p *sbrParser) parse(f *sbrFrame, payload []byte, rate int, pair bool) {
 	}
 	// The data must end in the last byte of the payload.
 	f.ok = f.ok && (r.pos+7)&^7 == 8*len(payload)
+	if f.ok || f.hasHeader {
+		p.unfit = 0
+	} else if p.unfit++; p.unfit >= maxUnfit {
+		p.haveHeader, f.lost, p.unfit = false, true, 0
+	}
 }
 
 func readSBRHeader(r *bitReader) sbrHeader {
