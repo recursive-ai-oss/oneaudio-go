@@ -406,3 +406,45 @@ func TestRotate(t *testing.T) {
 		}
 	}
 }
+
+// The shortcuts of decodeShell must read the same symbols as splitting every
+// part in turn, down to the empty ones (RFC 6716 4.2.7.8.3).
+func TestDecodeShell(t *testing.T) {
+	var split func(d *rangeDecoder, out []int32, level, total int)
+	split = func(d *rangeDecoder, out []int32, level, total int) {
+		first := 0
+		if total > 0 {
+			first = d.icdf(shellTables[level][silkShellCodeTableOffsets[total]:], 8)
+		}
+		if level == 0 {
+			out[0], out[1] = int32(first), int32(total-first)
+			return
+		}
+		split(d, out[:len(out)/2], level-1, first)
+		split(d, out[len(out)/2:], level-1, total-first)
+	}
+	data := make([]byte, 64)
+	seed := uint32(1)
+	for round := range 2000 {
+		for i := range data {
+			seed = lcgRand(seed)
+			data[i] = byte(seed >> 24)
+		}
+		total := 1 + round%16
+		var a, b rangeDecoder
+		a.init(data)
+		b.init(data)
+		var got, want [16]int32
+		used := decodeShell(&a, &got, total)
+		split(&b, want[:], 3, total)
+		var holds uint32
+		for i, v := range want {
+			if v != 0 {
+				holds |= 1 << i
+			}
+		}
+		if got != want || used != holds || a.rng != b.rng || a.val != b.val || a.off != b.off {
+			t.Fatalf("total %d: %v, used %#x, want %v", total, got, used, want)
+		}
+	}
+}
