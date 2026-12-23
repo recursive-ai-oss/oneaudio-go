@@ -43,8 +43,17 @@ func decodeVector(d *rangeDecoder, y []int32, k int) {
 	total := uint64(pvqU[n][k]) + uint64(pvqU[n][(k+1)&0xff])
 	i := d.uint(uint32(min(total, math.MaxUint32)))
 	for j := 0; j < n-2; j++ {
-		if k == 0 {
+		if k <= 1 {
+			// At most one pulse is left. Its position is counted from the
+			// start of the index range if positive, from the end if not.
 			clear(y[j:])
+			if k == 1 {
+				if m := uint32(n - j); i < m {
+					y[j+int(i)] = 1
+				} else {
+					y[j+int(2*m-1-i)] = -1
+				}
+			}
 			return
 		}
 		row := &pvqU[n-j]
@@ -163,6 +172,16 @@ func unspread(x []float32, stride, k, spread int) {
 func haar(x []float32, n0, stride int) {
 	n0 >>= 1
 	const h = 0.70710678
+	if stride == 1 {
+		x = x[:2*n0]
+		for len(x) >= 2 {
+			p := (*[2]float32)(x)
+			a, b := h*p[0], h*p[1]
+			p[0], p[1] = a+b, a-b
+			x = x[2:]
+		}
+		return
+	}
 	for i := range stride {
 		for j := range n0 {
 			a := h * x[stride*2*j+i]
@@ -233,7 +252,30 @@ func bitsCache(band, lm int) []uint8 {
 	return celtCacheBits[celtCacheIndex[(lm+1)*celtBands+band]:]
 }
 
+// pulseSearch is bitsToPulses for every band, block size and budget, as a
+// budget past the last entry gives the same as the last one.
+var pulseSearch = func() *[5][celtBands][maxCachedBits]uint8 {
+	t := new([5][celtBands][maxCachedBits]uint8)
+	for lm := -1; lm <= 3; lm++ {
+		for band := range celtBands {
+			if celtCacheIndex[(lm+1)*celtBands+band] < 0 {
+				continue
+			}
+			for b := range maxCachedBits {
+				t[lm+1][band][b] = uint8(searchPulses(band, lm, b))
+			}
+		}
+	}
+	return t
+}()
+
+const maxCachedBits = 384
+
 func bitsToPulses(band, lm, bits int) int {
+	return int(pulseSearch[lm+1][band][max(0, min(bits, maxCachedBits-1))])
+}
+
+func searchPulses(band, lm, bits int) int {
 	cache := bitsCache(band, lm)
 	lo, hi := 0, int(cache[0])
 	bits--
