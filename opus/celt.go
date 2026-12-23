@@ -147,17 +147,23 @@ func comb(y []float32, buf []float32, at, t0, t1, n int, g0, g1 float32, tap0, t
 		}
 		return
 	}
-	// The five taps around one period back move along in registers, one new
-	// value a sample. It may be one this loop has written: the period is at
-	// least combMinPeriod.
+	// Four samples at a time: the five taps around one period back may include
+	// values this loop has written, but none of these four, as the period is at
+	// least combMinPeriod. Nothing then passes from one sample to the next.
 	from := at + overlap - t1
-	ahead := buf[from+2:][:len(in)]
-	x1, x2, x3, x4 := buf[from+1], buf[from], buf[from-1], buf[from-2]
+	taps := buf[from-2:][:len(in)+4]
 	y = y[:len(in)]
+	for len(in) >= 4 && len(y) >= 4 && len(taps) >= 8 {
+		x, v, out := (*[8]float32)(taps), (*[4]float32)(in), (*[4]float32)(y)
+		out[0] = v[0] + (g10*x[2] + g11*(x[3]+x[1]) + g12*(x[4]+x[0]))
+		out[1] = v[1] + (g10*x[3] + g11*(x[4]+x[2]) + g12*(x[5]+x[1]))
+		out[2] = v[2] + (g10*x[4] + g11*(x[5]+x[3]) + g12*(x[6]+x[2]))
+		out[3] = v[3] + (g10*x[5] + g11*(x[6]+x[4]) + g12*(x[7]+x[3]))
+		taps, in, y = taps[4:], in[4:], y[4:]
+	}
 	for i, v := range in {
-		x0 := ahead[i]
-		y[i] = v + (g10*x2 + g11*(x1+x3) + g12*(x0+x4))
-		x1, x2, x3, x4 = x0, x1, x2, x3
+		x := (*[5]float32)(taps[i:])
+		y[i] = v + (g10*x[2] + g11*(x[3]+x[1]) + g12*(x[4]+x[0]))
 	}
 }
 
@@ -216,10 +222,7 @@ func (s *celtDecoder) denormalize(freq, x []float32, amp []float32, m int) {
 	for ; i < s.end; i++ {
 		g := amp[i]
 		band := x[m*int(celtEBands[i]) : m*int(celtEBands[i+1])]
-		out := freq[m*int(celtEBands[i]):][:len(band)]
-		for j, v := range band {
-			out[j] = v * g
-		}
+		scale(freq[m*int(celtEBands[i]):], band, g)
 	}
 	clear(freq[m*int(celtEBands[i]) : n])
 }
@@ -605,7 +608,7 @@ func (s *celtDecoder) allBands(d *rangeDecoder, a *allocation, tfRes *bandInts,
 	norm := s.norm[:celtMaxFrame]
 	norm2 := s.norm[celtMaxFrame:]
 	q := &s.bands
-	*q = bandDecoder{d: d, spread: spread, intensity: a.intensity, seed: s.seed}
+	q.d, q.spread, q.intensity, q.seed = d, spread, a.intensity, s.seed
 	balance := a.balance
 	dual := a.dual
 	lowbandAt := 0
@@ -676,12 +679,16 @@ func (s *celtDecoder) allBands(d *rangeDecoder, a *allocation, tfRes *bandInts,
 		if effective >= 0 {
 			low, low2 = norm[effective:effective+size], norm2[effective:effective+size]
 		}
-		out := norm[first : first+size]
+		// No band folds from the last one, so it is not kept.
+		var out, out2 []float32
+		if i < end-1 {
+			out, out2 = norm[first:first+size], norm2[first:first+size]
+		}
 		if dual {
-			xm = q.quant(x, nil, b/2, blocks, low, lm, out, 0, 1, s.scratch[:], xm)
-			ym = q.quant(y, nil, b/2, blocks, low2, lm, norm2[first:first+size], 0, 1, s.scratch[:], ym)
+			xm = q.quant(x, nil, b/2, blocks, low, lm, out, 1, s.scratch[:], xm)
+			ym = q.quant(y, nil, b/2, blocks, low2, lm, out2, 1, s.scratch[:], ym)
 		} else {
-			xm = q.quant(x, y, b, blocks, low, lm, out, 0, 1, s.scratch[:], xm|ym)
+			xm = q.quant(x, y, b, blocks, low, lm, out, 1, s.scratch[:], xm|ym)
 			ym = xm
 		}
 		masks[i*channels] = uint8(xm)

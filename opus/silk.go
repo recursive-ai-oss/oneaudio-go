@@ -711,32 +711,14 @@ func decodePulses(d *rangeDecoder, pulses *[maxFrameLength]int32, signalType, qu
 		}
 	}
 
-	split := func(total int32, table []uint8) (int32, int32) {
-		if total <= 0 {
-			return 0, 0
-		}
-		a := int32(d.icdf(table[silkShellCodeTableOffsets[total]:], 8))
-		return a, total - a
-	}
+	// The positions of each block that hold a pulse, so that the signs are read
+	// without looking at the others.
+	var used [maxFrameLength / 16]uint32
 	for i := range blocks {
-		out := pulses[16*i : 16*i+16]
-		if count[i] == 0 {
-			clear(out)
-			continue
-		}
-		var p3 [2]int32
-		p3[0], p3[1] = split(int32(count[i]), silkShellCodeTable3[:])
-		for a := range 2 {
-			var p2 [2]int32
-			p2[0], p2[1] = split(p3[a], silkShellCodeTable2[:])
-			for b := range 2 {
-				var p1 [2]int32
-				p1[0], p1[1] = split(p2[b], silkShellCodeTable1[:])
-				for c := range 2 {
-					j := 8*a + 4*b + 2*c
-					out[j], out[j+1] = split(p1[c], silkShellCodeTable0[:])
-				}
-			}
+		out := (*[16]int32)(pulses[16*i:])
+		*out = [16]int32{}
+		if count[i] != 0 {
+			used[i] = decodeShell(d, out, count[i])
 		}
 	}
 
@@ -751,26 +733,84 @@ func decodePulses(d *rangeDecoder, pulses *[maxFrameLength]int32, signalType, qu
 				v = v<<1 + int32(d.icdf(silkLsbICDF[:], 8))
 			}
 			out[k] = v
+			if v != 0 {
+				used[i] |= 1 << k
+			}
 		}
 	}
 
 	// Signs.
 	base := silkSignICDF[7*(quantOffset+signalType<<1):]
 	for i := range (frameLength + 8) / 16 {
-		p := count[i] | shifts[i]<<5
-		if p == 0 {
+		m := used[i]
+		if m == 0 {
 			continue
 		}
-		sign := base[min(p&0x1f, 6)]
-		out := pulses[16*i : 16*i+16]
-		for j, v := range out {
-			if v > 0 {
-				out[j] = d.signed(v, sign)
-			}
+		sign := base[min((count[i]|shifts[i]<<5)&0x1f, 6)]
+		out := (*[16]int32)(pulses[16*i:])
+		for ; m != 0; m &= m - 1 {
+			j := bits.TrailingZeros32(m) & 15
+			out[j] = d.signed(out[j], sign)
 		}
 	}
 }
 
+// decodeShell splits the total pulses of a block of 16 samples, at least one,
+// in halves down to single samples of out, which holds zeros (RFC 6716
+// 4.2.7.8.3). It returns the samples that got pulses, one bit each.
+func decodeShell(d *rangeDecoder, out *[16]int32, total int) (used uint32) {
+	// The parts still to split, the next one last: each takes the one before
+	// the other halves of those it came from, so five hold them all.
+	type part struct{ at, level, total int }
+	var stack [8]part
+	stack[0] = part{0, 3, total}
+	for n := 1; n > 0; {
+		n--
+		p := stack[n&7]
+		table := shellTables[p.level&3]
+		if p.total == 1 {
+			// One pulse only goes one way at each level, and the parts without
+			// it code nothing.
+			at := p.at
+			for level := p.level; level >= 0; level-- {
+				at += d.second(shellTables[level&3][0]) << (level & 3)
+			}
+			out[at&15] = 1
+			used |= 1 << (at & 15)
+			continue
+		}
+		first := d.icdf(table[silkShellCodeTableOffsets[p.total]:], 8)
+		rest := p.total - first
+		if p.level == 0 {
+			if first != 0 {
+				out[p.at&15] = int32(first)
+				used |= 1 << (p.at & 15)
+			}
+			if rest != 0 {
+				out[(p.at+1)&15] = int32(rest)
+				used |= 1 << ((p.at + 1) & 15)
+			}
+			continue
+		}
+		if rest != 0 {
+			stack[n&7] = part{p.at + 1<<p.level, p.level - 1, rest}
+			n++
+		}
+		if first != 0 {
+			stack[n&7] = part{p.at, p.level - 1, first}
+			n++
+		}
+	}
+	return used
+}
+
+// shellTables are the split tables of parts of 2, 4, 8 and 16 samples.
+var shellTables = [4][]uint8{
+	silkShellCodeTable0[:], silkShellCodeTable1[:], silkShellCodeTable2[:], silkShellCodeTable3[:],
+}
+
+// lpcStep is the short term prediction of one sample, in Q10, from the order
+// samples before hist[n].
 // decodeParameters turns the indices into filter coefficients, gains and pitch.
 func (c *silkChannel) decodeParameters(ctl *silkControl, coding int) {
 	x := &c.ix
