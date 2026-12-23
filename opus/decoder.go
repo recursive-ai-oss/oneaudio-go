@@ -211,6 +211,12 @@ func (d *Decoder) Decode(data []byte, dst []float32) (frames int, err error) {
 // route copies the decoded stream at into the channels that map to it.
 func (d *Decoder) route(dst []float32, at, frames int) {
 	ch, from := d.head.Channels, d.streams[at].channels
+	// The usual case, one stream that is the whole output, is a copy.
+	if ch == from && d.scale == 1 && d.source[0].stream == at && d.source[0].channel == 0 &&
+		(ch == 1 || d.source[1].stream == at && d.source[1].channel == 1) {
+		copy(dst[:frames*ch], d.out)
+		return
+	}
 	for i := range ch {
 		if d.source[i].stream != at {
 			continue

@@ -24,8 +24,9 @@ const (
 // pvqU counts pulse vectors: V(n,k) = pvqU[n][k] + pvqU[n][k+1] vectors have n
 // dimensions and k pulses (RFC 6716 4.3.4.2). Entries past 32 bits saturate;
 // no valid band reaches them.
-var pvqU = func() *[maxBandWidth + 1][maxPulses + 2]uint32 {
-	u := new([maxBandWidth + 1][maxPulses + 2]uint32)
+var pvqU = func() *[maxBandWidth + 1][256]uint32 {
+	// A row has 256 entries so that a masked index needs no bounds check.
+	u := new([maxBandWidth + 1][256]uint32)
 	u[0][0] = 1
 	for n := 1; n <= maxBandWidth; n++ {
 		for k := 1; k <= maxPulses+1; k++ {
@@ -36,29 +37,73 @@ var pvqU = func() *[maxBandWidth + 1][maxPulses + 2]uint32 {
 	return u
 }()
 
-// decodeVector reads the k pulses of a band into y.
-func decodeVector(d *rangeDecoder, y []int32, k int) {
+// decodeVector reads the k pulses of a band, of at least two bins, into y as
+// whole numbers and returns the sum of their squares.
+func decodeVector(d *rangeDecoder, y []float32, k int) (yy int32) {
 	n := len(y)
-	total := uint64(pvqU[n][k]) + uint64(pvqU[n][k+1])
+	total := uint64(pvqU[n][k]) + uint64(pvqU[n][(k+1)&0xff])
 	i := d.uint(uint32(min(total, math.MaxUint32)))
-	for j := range y {
+	for j := 0; j < n-2; j++ {
+		if k <= 1 {
+			// At most one pulse is left. Its position is counted from the
+			// start of the index range if positive, from the end if not.
+			clear(y[j:])
+			if k == 1 {
+				// The index is in range for every codebook that fits 32
+				// bits; the limit keeps it so for any other.
+				m := uint32(n - j)
+				i = min(i, 2*m-1)
+				if i < m {
+					y[j+int(i)] = 1
+				} else {
+					y[j+int(2*m-1-i)] = -1
+				}
+			}
+			return yy + int32(k)
+		}
 		row := &pvqU[n-j]
-		p := row[k+1]
-		var sign int32
-		if i >= p {
-			sign = -1
+		p, q := row[k&0xff], row[(k+1)&0xff]
+		// No pulse here, the most common case in a wide band.
+		if i >= p && i < q {
 			i -= p
+			y[j] = 0
+			continue
+		}
+		// All ones when the value lies in the negative half.
+		var sign int32
+		if i >= q {
+			sign = -1
+			i -= q
 		}
 		from := k
-		p = row[k]
 		for p > i && k > 0 {
 			k--
-			p = row[k]
+			p = row[k&0xff]
 		}
 		i -= min(p, i)
 		v := int32(from - k)
-		y[j] = (v + sign) ^ sign
+		yy += v * v
+		y[j] = float32((v + sign) ^ sign)
 	}
+	// The last two bins in closed form: U(2,k) is 2k-1 and U(1,k) is 1.
+	var sign int32
+	if p := uint32(2*k + 1); i >= p {
+		sign = -1
+		i -= p
+	}
+	left := min(k, int(i+1)/2)
+	if left > 0 {
+		i -= uint32(2*left - 1)
+	}
+	v := int32(k - left)
+	yy += v*v + int32(left*left)
+	y[n-2] = float32((v + sign) ^ sign)
+	sign = 0
+	if left > 0 && i >= 1 {
+		sign = -1
+	}
+	y[n-1] = float32((int32(left) + sign) ^ sign)
+	return yy
 }
 
 func sqrt32(x float32) float32 { return float32(math.Sqrt(float64(x))) }
@@ -75,9 +120,28 @@ func renormalize(x []float32, gain float32) {
 	}
 }
 
-// rotate is one pass of the spreading rotation.
+// rotate is one pass of the spreading rotation: forwards over every pair of
+// values stride apart, then backwards.
 func rotate(x []float32, stride int, c, s float32) {
 	n := len(x)
+	if stride == 1 && n >= 3 {
+		// Each step takes over a value from the one before it.
+		a := x[0]
+		for i := 1; i < n; i++ {
+			b := x[i]
+			x[i-1] = c*a - s*b
+			a = c*b + s*a
+		}
+		x[n-1] = a
+		b := x[n-2]
+		for i := n - 3; i >= 0; i-- {
+			a := x[i]
+			x[i+1] = c*b + s*a
+			b = c*a - s*b
+		}
+		x[0] = b
+		return
+	}
 	for i := 0; i < n-stride; i++ {
 		a, b := x[i], x[i+stride]
 		x[i+stride] = c*b + s*a
@@ -123,6 +187,16 @@ func unspread(x []float32, stride, k, spread int) {
 func haar(x []float32, n0, stride int) {
 	n0 >>= 1
 	const h = 0.70710678
+	if stride == 1 {
+		x = x[:2*n0]
+		for len(x) >= 2 {
+			p := (*[2]float32)(x)
+			a, b := h*p[0], h*p[1]
+			p[0], p[1] = a+b, a-b
+			x = x[2:]
+		}
+		return
+	}
 	for i := range stride {
 		for j := range n0 {
 			a := h * x[stride*2*j+i]
@@ -193,7 +267,30 @@ func bitsCache(band, lm int) []uint8 {
 	return celtCacheBits[celtCacheIndex[(lm+1)*celtBands+band]:]
 }
 
+// pulseSearch is bitsToPulses for every band, block size and budget, as a
+// budget past the last entry gives the same as the last one.
+var pulseSearch = func() *[5][celtBands][maxCachedBits]uint8 {
+	t := new([5][celtBands][maxCachedBits]uint8)
+	for lm := -1; lm <= 3; lm++ {
+		for band := range celtBands {
+			if celtCacheIndex[(lm+1)*celtBands+band] < 0 {
+				continue
+			}
+			for b := range maxCachedBits {
+				t[lm+1][band][b] = uint8(searchPulses(band, lm, b))
+			}
+		}
+	}
+	return t
+}()
+
+const maxCachedBits = 384
+
 func bitsToPulses(band, lm, bits int) int {
+	return int(pulseSearch[lm+1][band][max(0, min(bits, maxCachedBits-1))])
+}
+
+func searchPulses(band, lm, bits int) int {
 	cache := bitsCache(band, lm)
 	lo, hi := 0, int(cache[0])
 	bits--
@@ -531,31 +628,25 @@ func (q *bandDecoder) quant(x, y []float32, b, blocks int, lowband []float32, lm
 
 // pulses decodes a band's pulse vector (RFC 6716 4.3.4.2).
 func (q *bandDecoder) pulses(x []float32, k, blocks int, gain float32) int {
-	var buf [maxBandWidth]int32
-	y := buf[:len(x)]
-	decodeVector(q.d, y, k)
-	var ryy float32
-	for _, v := range y {
-		ryy += float32(v) * float32(v)
-	}
-	g := gain / sqrt32(ryy)
-	for i, v := range y {
-		x[i] = g * float32(v)
-	}
-	unspread(x, blocks, k, q.spread)
-	if blocks <= 1 {
-		return 1
-	}
-	n0 := len(x) / blocks
-	mask := 0
-	for i := range blocks {
-		for _, v := range y[i*n0 : (i+1)*n0] {
-			if v != 0 {
-				mask |= 1 << i
-				break
+	g := gain / sqrt32(float32(decodeVector(q.d, x, k)))
+	mask := 1
+	if blocks > 1 {
+		// Which blocks have a pulse, before the spreading moves them.
+		n0 := len(x) / blocks
+		mask = 0
+		for i := range blocks {
+			for _, v := range x[i*n0 : (i+1)*n0] {
+				if v != 0 {
+					mask |= 1 << i
+					break
+				}
 			}
 		}
 	}
+	for i := range x {
+		x[i] *= g
+	}
+	unspread(x, blocks, k, q.spread)
 	return mask
 }
 

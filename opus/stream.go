@@ -175,6 +175,7 @@ func (s *streamDecoder) decode(data []byte, pcm []float32, size int) int {
 	}
 	s.celt.start = start
 
+	added := false // whether SILK is already in pcm
 	if mode != modeSILK {
 		if mode != s.prevMode && s.prevMode > 0 && !s.prevRedundancy {
 			s.celt.reset()
@@ -185,7 +186,16 @@ func (s *streamDecoder) decode(data []byte, pcm []float32, size int) int {
 		}
 		s.celt.decodeFrame(rd, pcm[:audio*ch], min(ms20, audio))
 	} else {
-		clear(pcm[:audio*ch])
+		// SILK alone is converted straight into pcm, unless CELT has a
+		// hybrid frame to fade out under it.
+		if s.prevMode != modeHybrid {
+			for i, v := range s.pcmSILK[:audio*ch] {
+				pcm[i] = float32(v) * (1.0 / 32768)
+			}
+			added = true
+		} else {
+			clear(pcm[:audio*ch])
+		}
 		// Let CELT fade out after hybrid frames.
 		if s.prevMode == modeHybrid && !(redundancy && celtToSILK && s.prevRedundancy) {
 			s.celt.start = 0
@@ -195,7 +205,7 @@ func (s *streamDecoder) decode(data []byte, pcm []float32, size int) int {
 		}
 	}
 
-	if mode != modeCELT {
+	if mode != modeCELT && !added {
 		for i, v := range s.pcmSILK[:audio*ch] {
 			pcm[i] += float32(v) * (1.0 / 32768)
 		}

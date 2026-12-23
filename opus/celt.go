@@ -37,7 +37,7 @@ type celtDecoder struct {
 	x, freq [2 * celtMaxFrame]float32
 	norm    [2 * celtMaxFrame]float32
 	scratch [maxBandWidth]float32
-	work    [celtMaxFrame / 2]complex64
+	work    [maxFFT]cpx
 	folded  [celtMaxFrame]float32
 	block   [celtMaxFrame + celtOverlap]float32
 	exc     [maxPeriod]float32
@@ -65,7 +65,7 @@ func (s *celtDecoder) inverse(freq []float32, out []float32, transient bool, lm 
 	x := s.block[:n+celtOverlap]
 	clear(x[:celtOverlap])
 	for b := range blocks {
-		t.backward(x[size*b:], freq[b:], blocks, s.work[:], s.folded[:])
+		t.backward(x[size*b:], freq[b:], blocks, &s.work, &s.folded)
 	}
 	for j := range celtOverlap {
 		out[j] = x[j] + out[n+j]
@@ -88,34 +88,97 @@ func comb(y []float32, buf []float32, at, t0, t1, n int, g0, g1 float32, tap0, t
 	t0, t1 = max(t0, combMinPeriod), max(t1, combMinPeriod)
 	g00, g01, g02 := g0*combGains[tap0][0], g0*combGains[tap0][1], g0*combGains[tap0][2]
 	g10, g11, g12 := g1*combGains[tap1][0], g1*combGains[tap1][1], g1*combGains[tap1][2]
-	for i := range n {
-		p := at + i
-		v := buf[p]
-		q := p - t1
-		if i < overlap {
-			f := celtWindow[i] * celtWindow[i]
-			o := p - t0
-			v += (1-f)*g00*buf[o] + (1-f)*g01*buf[o-1] + (1-f)*g01*buf[o+1] +
-				(1-f)*g02*buf[o-2] + (1-f)*g02*buf[o+2] +
-				f*g10*buf[q] + f*g11*buf[q-1] + f*g11*buf[q+1] + f*g12*buf[q-2] + f*g12*buf[q+2]
-		} else {
-			v += g10*buf[q] + g11*buf[q-1] + g11*buf[q+1] + g12*buf[q-2] + g12*buf[q+2]
+	y = y[:n]
+	if g0 == 0 && g1 == 0 {
+		// No post-filter, as in most frames of many streams.
+		if in := buf[at:][:n]; n > 0 && &y[0] != &in[0] {
+			copy(y, in)
 		}
-		y[i] = v
+		return
+	}
+	overlap = max(0, min(overlap, n))
+	if t0 == t1 && g0 == g1 && tap0 == tap1 {
+		overlap = 0 // nothing to fade between
+	}
+	if overlap > 0 {
+		// The taps around both periods move along in registers, as below.
+		in := buf[at:][:overlap]
+		old := buf[at-t0+2:][:len(in)]
+		new := buf[at-t1+2:][:len(in)]
+		window := celtWindow[:len(in)]
+		out := y[:len(in)]
+		a1, a2, a3, a4 := buf[at-t0+1], buf[at-t0], buf[at-t0-1], buf[at-t0-2]
+		b1, b2, b3, b4 := buf[at-t1+1], buf[at-t1], buf[at-t1-1], buf[at-t1-2]
+		for i, v := range in {
+			a0, b0 := old[i], new[i]
+			f := window[i] * window[i]
+			from := g00*a2 + g01*(a1+a3) + g02*(a0+a4)
+			to := g10*b2 + g11*(b1+b3) + g12*(b0+b4)
+			out[i] = v + ((1-f)*from + f*to)
+			a1, a2, a3, a4 = a0, a1, a2, a3
+			b1, b2, b3, b4 = b0, b1, b2, b3
+		}
+	}
+	rest := n - overlap
+	if rest <= 0 {
+		return
+	}
+	in := buf[at+overlap:][:rest]
+	y = y[overlap:][:len(in)]
+	if g1 == 0 {
+		if &y[0] != &in[0] {
+			copy(y, in)
+		}
+		return
+	}
+	// The five taps around one period back move along in registers, one new
+	// value a sample. It may be one this loop has written: the period is at
+	// least combMinPeriod.
+	from := at + overlap - t1
+	ahead := buf[from+2:][:len(in)]
+	x1, x2, x3, x4 := buf[from+1], buf[from], buf[from-1], buf[from-2]
+	y = y[:len(in)]
+	for i, v := range in {
+		x0 := ahead[i]
+		y[i] = v + (g10*x2 + g11*(x1+x3) + g12*(x0+x4))
+		x1, x2, x3, x4 = x0, x1, x2, x3
 	}
 }
 
 // emit de-emphasises the newest n samples of each channel into pcm.
 func (s *celtDecoder) emit(pcm []float32, n int) {
-	for c := range s.channels {
-		m := s.deemph[c]
-		for j, x := range s.history[c][celtHistory-n : celtHistory] {
-			t := x + m
-			m = preemphasis * t
-			pcm[j*s.channels+c] = t * (1.0 / 32768)
+	const scale = 1.0 / 32768
+	left := s.history[0][celtHistory-n : celtHistory]
+	if s.channels == 2 {
+		right := s.history[1][celtHistory-n:][:len(left)]
+		pcm = pcm[:2*len(left)]
+		l, r := s.deemph[0], s.deemph[1]
+		for j, x := range left {
+			a, b := x+l, right[j]+r
+			l, r = preemphasis*a, preemphasis*b
+			out := (*[2]float32)(pcm[2*j:])
+			out[0], out[1] = a*scale, b*scale
 		}
-		s.deemph[c] = m
+		s.deemph = [2]float32{flush(l), flush(r)}
+		return
 	}
+	pcm = pcm[:len(left)]
+	m := s.deemph[0]
+	for j, x := range left {
+		t := x + m
+		m = preemphasis * t
+		pcm[j] = t * scale
+	}
+	s.deemph[0] = flush(m)
+}
+
+// flush turns a filter state that has decayed far below audibility into zero,
+// before it becomes a subnormal number, which many processors handle slowly.
+func flush(v float32) float32 {
+	if v < 1e-15 && v > -1e-15 {
+		return 0
+	}
+	return v
 }
 
 func (s *celtDecoder) denormalize(freq, x []float32, amp []float32, m int) {
@@ -123,8 +186,10 @@ func (s *celtDecoder) denormalize(freq, x []float32, amp []float32, m int) {
 	i := 0
 	for ; i < s.end; i++ {
 		g := amp[i]
-		for j := m * int(celtEBands[i]); j < m*int(celtEBands[i+1]); j++ {
-			freq[j] = x[j] * g
+		band := x[m*int(celtEBands[i]) : m*int(celtEBands[i+1])]
+		out := freq[m*int(celtEBands[i]):][:len(band)]
+		for j, v := range band {
+			out[j] = v * g
 		}
 	}
 	clear(freq[m*int(celtEBands[i]) : n])
@@ -137,7 +202,7 @@ func (s *celtDecoder) amplitudes(amp *bandEnergy, e *bandEnergy, channels int) {
 			var v float32
 			if i >= s.start && i < s.end {
 				lg := min(32, e[i+c*celtBands]+celtMeans[i])
-				v = float32(math.Exp2(float64(lg)))
+				v = float32(exp2(float64(lg)))
 			}
 			amp[i+c*celtBands] = v
 		}
@@ -641,4 +706,24 @@ func (s *celtDecoder) antiCollapse(masks *[2 * celtBands]uint8, pulses *bandInts
 			}
 		}
 	}
+}
+
+// exp2Table holds 2^(i/64).
+var exp2Table = func() (t [64]float64) {
+	for i := range t {
+		t[i] = math.Exp2(float64(i) / 64)
+	}
+	return t
+}()
+
+// exp2 is math.Exp2 for x of at most 32, to about 1e-13, which is far finer
+// than the float32 it becomes: a table for the multiples of 1/64 and a short
+// series for the rest.
+func exp2(x float64) float64 {
+	// Below this the float32 is zero.
+	x = max(x, -200)
+	n := int(x*64+16384.5) - 16384 // the nearest multiple
+	r := (x - float64(n)*(1.0/64)) * math.Ln2
+	p := 1 + r*(1+r*(1.0/2+r*(1.0/6+r*(1.0/24))))
+	return math.Float64frombits(math.Float64bits(exp2Table[n&63])+uint64(n>>6)<<52) * p
 }

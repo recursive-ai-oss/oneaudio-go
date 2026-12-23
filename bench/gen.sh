@@ -29,6 +29,8 @@ ff -i music48.wav -c:a flac -sample_fmt s32 -bits_per_raw_sample 24 flac-24.flac
 ff -i music44.wav -c:a libvorbis -q:a 5 vorbis-q5.ogg
 ff -i music48.wav -c:a libopus -b:a 128k opus-music.opus
 ff -i speech.wav -ac 1 -c:a libopus -application voip -b:a 24k opus-speech.opus
+# The same speech at a rate at which the encoder codes it in hybrid mode.
+ff -i speech.wav -ac 1 -c:a libopus -application voip -b:a 32k opus-hybrid.opus
 # Without perceptual noise substitution, whose noise differs between decoders,
 # so that decoders can be compared sample by sample.
 ff -i music44.wav -c:a aac -b:a 128k -aac_pns 0 -f adts aac-lc-128.aac
