@@ -384,17 +384,33 @@ func (d *Decoder) filterbank(c *channel) {
 	// Damaged data can ask for any level. Holding it to 16 times full scale
 	// keeps everything that follows finite.
 	const limit = 16 * 32768
-	for _, b := range [2]*[frameSize]float32{out, &c.overlap} {
-		for i, v := range b {
-			if !(v >= -limit && v <= limit) {
-				switch {
-				case v > limit:
-					b[i] = limit
-				case v < -limit:
-					b[i] = -limit
-				default:
-					b[i] = 0
-				}
+	hold(out, limit)
+	hold(&c.overlap, limit)
+}
+
+// hold limits the values to within limit of zero and replaces NaNs with zero.
+// Values almost never need it, so one pass over their bits, in which a NaN is
+// above every number, comes first.
+func hold(b *[frameSize]float32, limit float32) {
+	var most uint32
+	for i := 0; i < len(b); i += 4 {
+		p := (*[4]float32)(b[i:])
+		x := max(math.Float32bits(p[0])&^(1<<31), math.Float32bits(p[1])&^(1<<31))
+		y := max(math.Float32bits(p[2])&^(1<<31), math.Float32bits(p[3])&^(1<<31))
+		most = max(most, x, y)
+	}
+	if most <= math.Float32bits(limit) {
+		return
+	}
+	for i, v := range b {
+		if !(v >= -limit && v <= limit) {
+			switch {
+			case v > limit:
+				b[i] = limit
+			case v < -limit:
+				b[i] = -limit
+			default:
+				b[i] = 0
 			}
 		}
 	}

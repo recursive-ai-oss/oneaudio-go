@@ -123,7 +123,7 @@ func (s *hfState) transpose(d *sbrData, t *bandTables, p *patching, previousMode
 			for i := start; i < stop; i++ {
 				v := low[i+2]
 				if bw > 0 {
-					v += c0*low[i+1] + c1*low[i]
+					v += times(c0, low[i+1]) + times(c1, low[i])
 				}
 				s.x[i][high] = v
 			}
@@ -307,7 +307,7 @@ func (s *hfState) apply(x *slot, phase, kx, m int, l *levels, ratio float32, fla
 			gain = ratio*s.gain[k] + (1-ratio)*gain
 			level = ratio*s.level[k] + (1-ratio)*level
 		}
-		v := x[kx+k] * complex(gain, 0)
+		v := scaled(x[kx+k], gain)
 		s.noise = (s.noise + 1) % (len(randomNoise) / 2)
 		if sine := l.sine[k]; sine != 0 {
 			if odd != (k&1 != 0) && phase&1 != 0 {
