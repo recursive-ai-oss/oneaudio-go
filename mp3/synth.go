@@ -15,8 +15,10 @@ const (
 var (
 	aliasCS, aliasCA [8]float32
 	// longWindows holds the window of each block type (that of type 2 is
-	// unused), and shortWindow that of the short blocks.
-	longWindows [4][36]float32
+	// unused), as it is for even subbands and with every other sample negated
+	// for odd ones, which undoes the frequency inversion of the polyphase
+	// filter bank. shortWindow is that of the short blocks.
+	longWindows [4][2][36]float32
 	shortWindow [12]float32
 	// synthTaps holds the window of the polyphase filter as output j takes it,
 	// together with output 32-j: for each of the eight pairs of slots the
@@ -33,23 +35,27 @@ func init() {
 	}
 	sine := func(i, n int) float32 { return float32(math.Sin(math.Pi / float64(n) * (float64(i) + 0.5))) }
 	for i := range 36 {
-		w := &longWindows
-		w[0][i] = sine(i, 36)
+		var w [4]float32
+		w[0] = sine(i, 36)
 		switch { // the start window, and the stop window as its mirror image
 		case i < 18:
-			w[1][i] = sine(i, 36)
+			w[1] = sine(i, 36)
 		case i < 24:
-			w[1][i] = 1
+			w[1] = 1
 		case i < 30:
-			w[1][i] = sine(i-18, 12)
+			w[1] = sine(i-18, 12)
 		}
 		switch {
 		case i >= 18:
-			w[3][i] = sine(i, 36)
+			w[3] = sine(i, 36)
 		case i >= 12:
-			w[3][i] = 1
+			w[3] = 1
 		case i >= 6:
-			w[3][i] = sine(i-6, 12)
+			w[3] = sine(i-6, 12)
+		}
+		for t, v := range w {
+			longWindows[t][0][i] = v
+			longWindows[t][1][i] = v * float32(1-2*(i&1))
 		}
 	}
 	for i := range shortWindow {
@@ -67,6 +73,8 @@ func init() {
 // synthState is what the filterbank of one channel carries from granule to
 // granule.
 type synthState struct {
+	// overlap is the second half of each subband's last transform, its sign
+	// already set for the slot it is added into.
 	overlap [subbands][slots]float32
 	// history holds the transformed subband samples of the last 16 slots, the
 	// even and the odd slots apart: for each of the 32 values, the last eight,
@@ -88,15 +96,19 @@ func antialias(xr *[granuleLines]float32, end int) {
 	}
 }
 
-// long turns the 18 lines of a subband into 18 samples through the 36 point
+// granule is the subband samples of one granule, slot by slot.
+type granule = [slots][subbands]float32
+
+// long turns the 18 lines of subband sb into 18 samples through the 36 point
 // IMDCT: of its outputs, n < 9 are u[n+9], the next 18 are -u[26-n] and the
 // rest -u[n-27], u being the cosine transform of the lines.
-func long(out, overlap, lines *[slots]float32, w *[36]float32) {
+func long(out *granule, sb int, overlap, lines *[slots]float32, w *[36]float32) {
 	var u [slots]float32
 	dct18(&u, lines)
+	sb &= subbands - 1
 	for i := range 9 {
-		out[i] = overlap[i] + u[9+i]*w[i]
-		out[9+i] = overlap[9+i] - u[17-i]*w[9+i]
+		out[i][sb] = overlap[i] + u[9+i]*w[i]
+		out[9+i][sb] = overlap[9+i] - u[17-i]*w[9+i]
 		overlap[i] = -u[8-i] * w[18+i]
 		overlap[9+i] = -u[i] * w[27+i]
 	}
@@ -104,7 +116,7 @@ func long(out, overlap, lines *[slots]float32, w *[36]float32) {
 
 // short does the same for the three short blocks of a subband, whose lines are
 // interleaved: 12 point IMDCTs, overlapped by half.
-func short(out, overlap, lines *[slots]float32) {
+func short(out *granule, sb int, overlap, lines *[slots]float32) {
 	var y [36]float32
 	for w := range 3 {
 		var u [6]float32
@@ -117,8 +129,14 @@ func short(out, overlap, lines *[slots]float32) {
 			at[9+i] -= u[i] * shortWindow[9+i]
 		}
 	}
-	for i := range out {
-		out[i] = overlap[i] + y[i]
+	// The odd samples of odd subbands change sign.
+	if sb&1 != 0 {
+		for i := 1; i < len(y); i += 2 {
+			y[i] = -y[i]
+		}
+	}
+	for i := range slots {
+		out[i][sb&(subbands-1)] = overlap[i] + y[i]
 		overlap[i] = y[slots+i]
 	}
 }
@@ -180,31 +198,25 @@ func (s *synthState) hybrid(h Header, c *channelInfo, xr *[granuleLines]float32,
 		lines = min(lines+8, granuleLines)
 	}
 	used := (lines + slots - 1) / slots
-	var sub [slots][subbands]float32
-	for sb := range subbands {
-		var y [slots]float32
-		overlap := &s.overlap[sb]
-		switch in := (*[slots]float32)(xr[sb*slots:]); {
-		case sb >= used:
-			y, *overlap = *overlap, y
-		case sb < longEnd:
+	var sub granule
+	for sb := range used {
+		overlap, in := &s.overlap[sb&(subbands-1)], (*[slots]float32)(xr[sb*slots:])
+		if sb < longEnd {
 			window := c.blockType
 			if c.mixed && sb < 4 && (sb < 2 || h.SampleRate == 8000) {
 				window = 0
 			}
-			long(&y, overlap, in, &longWindows[window&3])
-		default:
-			short(&y, overlap, in)
+			long(&sub, sb, overlap, in, &longWindows[window&3][sb&1])
+		} else {
+			short(&sub, sb, overlap, in)
 		}
-		// Undo the frequency inversion of the polyphase filter bank.
-		if sb&1 != 0 {
-			for t := 1; t < slots; t += 2 {
-				y[t] = -y[t]
-			}
-		}
-		for t, v := range y {
+	}
+	for sb := used; sb < subbands; sb++ {
+		overlap := &s.overlap[sb]
+		for t, v := range overlap {
 			sub[t][sb] = v
 		}
+		*overlap = [slots]float32{}
 	}
 	for t := range slots {
 		s.polyphase(&sub[t], (*[subbands]float32)(out[t*subbands:]))
