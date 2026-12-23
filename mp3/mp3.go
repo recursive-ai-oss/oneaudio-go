@@ -8,6 +8,10 @@
 // encoder delay and padding that a Xing or Info tag with a LAME extension
 // records.
 //
+// Audio has one sample rate: where the frames of a file change theirs, as when
+// two files have been joined, reading ends with an error wrapping
+// errors.ErrUnsupported.
+//
 // Frame checksums are not verified.
 package mp3
 

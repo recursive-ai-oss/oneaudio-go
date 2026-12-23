@@ -1,6 +1,7 @@
 package mp3
 
 import (
+	"errors"
 	"io"
 
 	"recursiveai.org/go/oneaudio/internal/core"
@@ -18,7 +19,8 @@ const (
 // included. It implements oneaudio.Decoder.
 //
 // The output format is that of the first frame decoded. A later frame with
-// another sample rate is rejected; one with another channel count is converted,
+// another sample rate is rejected with an error wrapping errors.ErrUnsupported;
+// one with another channel count is converted,
 // by doubling a single channel or averaging two. A Xing or Info frame is a frame
 // of silence here.
 //
@@ -101,7 +103,7 @@ func (d *Decoder) Decode(packet []byte, dst []float32) (frames int, err error) {
 		return 0, core.Errorf(ErrFormat, core.MP3, -1, "frame of %d bytes in a packet of %d", size, len(packet))
 	}
 	if d.settled && h.SampleRate != d.format.SampleRate {
-		return 0, core.Errorf(ErrFormat, core.MP3, -1, "sample rate changes to %d Hz", h.SampleRate)
+		return 0, core.Errorf(errors.ErrUnsupported, core.MP3, -1, "sample rate changes to %d Hz", h.SampleRate)
 	}
 	if !d.settled {
 		d.setFormat(h)
