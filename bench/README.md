@@ -78,6 +78,11 @@ for that input. `go test -run TestCorrect -v` shows every result.
 
 ## What is timed
 
+A run takes each filter's benchmarks `-c` times over, once through the default
+builds and once through those without assembly each time, so that a change in
+the machine's speed during the run falls on all decoders alike. The table shows
+the median.
+
 - **decode**: open the file from memory and decode all of it. `x-realtime` is
   the audio's duration over the time taken; MB/s counts compressed bytes.
 - **open**: open only. Libraries read different amounts here: some scan the
@@ -97,9 +102,9 @@ oneaudio does none.
 
 `gen.sh` makes them in `data/`, which is not committed: a minute of synthetic
 stereo music (changing chords, beats, a noise floor) as MP3 at 128 and 320
-kbit/s and VBR, FLAC at 16 and 24 bits, Vorbis, Opus and AAC-LC; a minute of
-synthetic speech as mono Opus at 24 kbit/s (SILK) and
-32 kbit/s (hybrid). AAC is encoded without perceptual
+kbit/s and VBR, FLAC at 16 and 24 bits, Vorbis, Opus at 128, 256 and 510
+kbit/s and AAC-LC; a minute of synthetic speech as mono Opus at 24 kbit/s
+(SILK) and 32 kbit/s (hybrid). AAC is encoded without perceptual
 noise substitution, whose noise differs from one decoder to another. ffmpeg has
 no HE-AAC encoder, so the HE-AAC inputs are two ISO/IEC 14496-26 conformance
 streams, 43 seconds of HE-AAC and 14 seconds of HE-AAC v2.

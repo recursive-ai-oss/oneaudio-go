@@ -29,15 +29,21 @@ status=0
 for f; do
 	log=out/$(printf %s "$f" | tr -c 'a-zA-Z0-9-' _).log
 	$GO test -count=1 -run "^TestCorrect\$/${f%%/*}" -v . >"$log" || status=1
-	$GO test -count="$count" -run '^$' -bench "^BenchmarkAudio\$/$f" -benchtime "$time" \
-		-benchmem -cpu 1 -timeout 60m . >>"$log" || status=1
 	# The libraries with assembly again, built without it. See README.md.
-	log=${log%.log}.noasm.log
-	export SIMD_DISABLE=all BENCH_ASM_ONLY=1
-	$GO test -tags noasm,purego -count=1 -run "^TestCorrect\$/${f%%/*}" -v . >"$log" || status=1
-	$GO test -tags noasm,purego -count="$count" -run '^$' -bench "^BenchmarkAudio\$/$f" \
-		-benchtime "$time" -benchmem -cpu 1 -timeout 60m . >>"$log" || status=1
-	unset SIMD_DISABLE BENCH_ASM_ONLY
+	plain=${log%.log}.noasm.log
+	SIMD_DISABLE=all BENCH_ASM_ONLY=1 $GO test -tags noasm,purego -count=1 \
+		-run "^TestCorrect\$/${f%%/*}" -v . >"$plain" || status=1
+	# Whole passes in turn, not -count: that would time one decoder -c times
+	# before the next, and the two builds minutes apart.
+	i=0
+	while [ $i -lt "$count" ]; do
+		$GO test -count=1 -run '^$' -bench "^BenchmarkAudio\$/$f" -benchtime "$time" \
+			-benchmem -cpu 1 -timeout 60m . >>"$log" || status=1
+		SIMD_DISABLE=all BENCH_ASM_ONLY=1 $GO test -tags noasm,purego -count=1 -run '^$' \
+			-bench "^BenchmarkAudio\$/$f" -benchtime "$time" -benchmem -cpu 1 -timeout 60m . \
+			>>"$plain" || status=1
+		i=$((i + 1))
+	done
 done
 $GO run ./table out/*.log | tee out/table.txt
 if [ $status != 0 ]; then

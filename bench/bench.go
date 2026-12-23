@@ -30,6 +30,8 @@ var Rows = []Row{
 	{"flac-24bit", "flac", "flac-24.flac"},
 	{"vorbis-q5", "vorbis", "vorbis-q5.ogg"},
 	{"opus-music-128k", "opus", "opus-music.opus"},
+	{"opus-music-256k", "opus", "opus-music-256.opus"},
+	{"opus-music-510k", "opus", "opus-music-510.opus"},
 	{"opus-speech-24k-mono", "opus", "opus-speech.opus"},
 	{"opus-hybrid-32k-mono", "opus", "opus-hybrid.opus"},
 	{"aac-lc-128k", "aac", "aac-lc-128.aac"},
