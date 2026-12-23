@@ -32,9 +32,8 @@ for {
 - **Made for players.** `SeekFrame` lands on the exact sample frame, the silence
   encoders add is trimmed where the file records it, and a damaged stretch is
   skipped with the timeline kept.
-- **Accurate.** FLAC is bit-exact, MP3 is rated fully accurate by the ISO
-  compliance test on all its Layer III streams, and Opus passes all twelve of
-  the RFC's test vectors.
+- **Accurate.** FLAC is bit-exact, MP3 and AAC stay within the full-accuracy limits
+  on the ISO test streams, and Opus passes all twelve of the RFC's test vectors.
 - **Also decodes packets.** If your audio comes out of a video file, an `.m4a` or
   the network as separate compressed packets, `NewDecoder` decodes them one by
   one, and says how much to decode before a seek point.
