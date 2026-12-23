@@ -157,10 +157,8 @@ func (m *demuxer) otherFormat(w []byte) (int, status) {
 	if h.bps == 0 {
 		h.bps = m.dec.bps
 	}
-	if m.alt.channels != h.channels || m.alt.maxBlock < h.blockSize {
-		m.alt.init(h.channels, h.bps, h.blockSize)
-	}
-	m.alt.bps = h.bps
+	m.alt.verify = true
+	m.alt.channels, m.alt.bps = h.channels, h.bps
 	return m.alt.decode(w, &h)
 }
 
@@ -202,6 +200,16 @@ func (m *demuxer) pass(examined int) {
 	m.cur = min(m.cur+step, len(m.buf))
 }
 
+// skipFailed moves past a failed attempt of n bytes. A whole frame that cannot
+// be decoded is passed over entirely, so that no byte pays for two of them.
+func (m *demuxer) skipFailed(n int, st status) {
+	if st == invalid {
+		m.cur = min(m.cur+n, len(m.buf))
+		return
+	}
+	m.pass(n)
+}
+
 // position is where on the timeline the frame with header h starts.
 func (m *demuxer) position(h *header) int64 {
 	n := h.number
@@ -230,7 +238,10 @@ func (m *demuxer) Next(p *core.Packet) error {
 				return m.finish()
 			}
 		}
+		// After damage most candidates are not frames: see frameDecoder.verify.
+		m.dec.verify = m.lost
 		n, st, err := m.attempt()
+		m.dec.verify = false
 		if err != nil {
 			if errors.Is(err, errors.ErrUnsupported) || errors.Is(err, core.ErrLimit) {
 				m.end = err
@@ -241,7 +252,7 @@ func (m *demuxer) Next(p *core.Packet) error {
 			return m.emit(p, n)
 		}
 		if m.lost {
-			m.pass(n)
+			m.skipFailed(n, st)
 			continue
 		}
 		if m.trailer() {
@@ -328,7 +339,9 @@ func (m *demuxer) probe(off, end int64) (landing, bool, error) {
 		if err != nil || !found || m.offset() >= end {
 			return landing{}, false, err
 		}
+		m.dec.verify = true
 		n, st, err := m.attempt()
+		m.dec.verify = false
 		if err != nil {
 			var bad *core.Error
 			if !errors.As(err, &bad) {
@@ -338,7 +351,7 @@ func (m *demuxer) probe(off, end int64) (landing, bool, error) {
 		} else if st == ok {
 			return landing{m.offset(), m.position(&m.h)}, true, nil
 		}
-		m.pass(n)
+		m.skipFailed(n, st)
 	}
 }
 
@@ -587,10 +600,8 @@ func checkFrame(b []byte, d *frameDecoder) (header, int, status) {
 	if h.sampleRate == 0 || h.bps == 0 {
 		return h, 0, corrupt
 	}
-	if d.channels != h.channels || d.maxBlock < h.blockSize {
-		d.init(h.channels, h.bps, h.blockSize)
-	}
-	d.bps = h.bps
+	d.verify = true
+	d.channels, d.bps = h.channels, h.bps
 	n, st := d.decode(b, &h)
 	return h, n, st
 }

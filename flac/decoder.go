@@ -59,13 +59,23 @@ func newDecoder(config []byte, o core.Options) (*Decoder, error) {
 func blockLength(b []byte) int { return int(b[1])<<16 | int(b[2])<<8 | int(b[3]) }
 
 func makeDecoder(info StreamInfo, l core.ChannelLayout, limits core.Limits) (*Decoder, error) {
-	if n := bufferBytes(info.Channels, info.MaxBlockSize); n > limits.MaxDecoderBytes {
-		return nil, core.Errorf(core.ErrLimit, core.FLAC, -1, "decoder needs %d bytes", n)
+	d := &Decoder{}
+	if err := d.configure(info, l, limits); err != nil {
+		return nil, err
 	}
-	d := &Decoder{info: info, format: info.format(l), limits: limits,
-		scale: 1 / float32(uint64(1)<<(info.BitsPerSample-1))}
-	d.init(info.Channels, info.BitsPerSample, info.MaxBlockSize)
 	return d, nil
+}
+
+// configure sets d up for the stream that info describes, keeping the buffers
+// that are large enough: a chained file has as many streams as it has links.
+func (d *Decoder) configure(info StreamInfo, l core.ChannelLayout, limits core.Limits) error {
+	if n := bufferBytes(info.Channels, info.MaxBlockSize); n > limits.MaxDecoderBytes {
+		return core.Errorf(core.ErrLimit, core.FLAC, -1, "decoder needs %d bytes", n)
+	}
+	d.info, d.format, d.limits, d.ready = info, info.format(l), limits, nil
+	d.scale = 1 / float32(uint64(1)<<(info.BitsPerSample-1))
+	d.init(info.Channels, info.BitsPerSample, info.MaxBlockSize)
+	return nil
 }
 
 // StreamInfo returns the stream's STREAMINFO block.

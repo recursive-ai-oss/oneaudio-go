@@ -5,9 +5,11 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"os"
 	"runtime"
 	"slices"
 	"testing"
+	"time"
 )
 
 func readAll(r *Reader) (out []int32, err error) {
@@ -357,4 +359,126 @@ func FuzzDecode(f *testing.F) {
 			t.Fatalf("%d frames of at most %d", n, d.MaxFrames())
 		}
 	})
+}
+
+// constantFrame says one value for a whole block, the most audio a frame of its
+// size can stand for.
+func constantFrame(number, size, channels int) []byte {
+	w := frameHeader(number, size, channels)
+	for range channels {
+		w.put(0, 8)
+		w.put(100, 16)
+	}
+	return w.footer()
+}
+
+// Damaged frames of a few bytes that each stand for half a million samples must
+// cost their bytes, not their samples, to pass over: decoding these would take
+// many seconds.
+func TestBadFramesAreNotDecoded(t *testing.T) {
+	bad := constantFrame(1, 65535, 8)
+	bad[len(bad)-1] ^= 1
+	data := append([]byte("fLaC"), metadataBlock(0, true, streamInfo(65535, 8, 0))...)
+	data = append(data, constantFrame(0, 65535, 8)...)
+	data = append(data, bytes.Repeat(bad, 4000)...)
+	start := time.Now()
+	r, err := Open(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := readAll(r); err != nil || len(out) != 8*65535 {
+		t.Fatalf("%d samples, %v", len(out), err)
+	}
+	for _, at := range []int64{40000, 1 << 30, 0} {
+		if err := r.SeekFrame(at); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := readAll(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Errorf("%v for %d bytes", d, len(data))
+	}
+}
+
+// Headers that claim another format, each a different one, must not each cost
+// buffers of their own.
+func TestOtherFormatHeadersAllocateNothing(t *testing.T) {
+	data := append([]byte("fLaC"), metadataBlock(0, true, streamInfo(16, 2, 0))...)
+	data = append(data, verbatim(0, 16, 16, 2)...)
+	var heads []byte
+	for _, channels := range []int{1, 8} {
+		heads = append(heads, frameHeader(1, 65535, channels).b...)
+	}
+	data = append(data, bytes.Repeat(heads, 2000)...)
+	if n := allocated(func() {
+		if _, _, err := decode(data); err != nil {
+			t.Error(err)
+		}
+	}); n > 4<<20 {
+		t.Errorf("%d bytes allocated", n)
+	}
+}
+
+// The check made before decoding must agree with decoding on every frame of a
+// real encoder's stream, and a whole frame that cannot be decoded is passed over
+// with its neighbours intact.
+func TestCheckedFrames(t *testing.T) {
+	data := append([]byte("fLaC"), metadataBlock(0, true, streamInfo(64, 2, 0))...)
+	data = append(data, verbatim(0, 64, 64, 2)...)
+	// A first order predictor that leaves 16 bits, in a frame whose checksum
+	// holds, after a damaged one.
+	w := frameHeader(1, 64, 2)
+	for range 2 {
+		w.put(9<<1, 8)
+		w.put(32767, 16)
+		w.put(0, 6)
+		w.put(0, 4)
+		for range 63 {
+			w.put(1, 3) // a residual of one
+		}
+	}
+	damaged := verbatim(1, 64, 64, 2)
+	damaged[20] ^= 1
+	data = slices.Concat(data, damaged, w.footer(), verbatim(2, 64, 64, 2))
+	r, err := Open(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := readAll(r)
+	if err != nil || len(out) != 3*64*2 || !slices.Equal(out[:128], expected(64, 2)) || out[2*128] == 0 {
+		t.Fatalf("%d samples, %v", len(out), err)
+	}
+}
+
+func TestCheckAgreesWithDecoding(t *testing.T) {
+	file, err := os.ReadFile("testdata/stereo.oga")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plain, checked frameDecoder
+	frames := 0
+	for i := range file {
+		var h header
+		if !syncs(file[i:]) || parseHeader(file[i:], &h) != ok {
+			continue
+		}
+		if h.bps == 0 {
+			h.bps = 16
+		}
+		plain.init(h.channels, h.bps, h.blockSize)
+		checked.verify, checked.channels, checked.bps = true, h.channels, h.bps
+		n, st := plain.decode(file[i:], &h)
+		m, st2 := checked.decode(file[i:], &h)
+		if st == ok {
+			frames++
+			if st2 != ok || m != n || !slices.Equal(checked.out[:h.blockSize*h.channels], plain.out[:h.blockSize*h.channels]) {
+				t.Fatalf("frame at %d: %d %d, %d %d", i, n, st, m, st2)
+			}
+		}
+	}
+	if frames == 0 {
+		t.Fatal("no frames")
+	}
 }

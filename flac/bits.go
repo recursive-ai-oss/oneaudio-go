@@ -45,6 +45,22 @@ func (r *bitReader) read(k uint) uint64 {
 	return v
 }
 
+// skip consumes k bits, any number.
+func (r *bitReader) skip(k int) {
+	if k <= int(r.n) {
+		r.cache <<= uint(k)
+		r.n -= uint(k)
+		return
+	}
+	bit := r.pos*8 - int(r.n) + k
+	if bit > len(r.b)*8 {
+		r.short, r.pos, r.n, r.cache = true, len(r.b), 0, 0
+		return
+	}
+	r.pos, r.n, r.cache = bit/8, 0, 0
+	r.read(uint(bit % 8))
+}
+
 // signed returns the next k bits as a two's complement number.
 func (r *bitReader) signed(k uint) int64 {
 	if k == 0 {

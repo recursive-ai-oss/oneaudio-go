@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"io"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -153,4 +154,34 @@ func FuzzOpenOggFLAC(f *testing.F) {
 	file := fileBytes(f, "flac/testdata/stereo.oga")
 	f.Add(repage(f, file, 5, 0), int64(5000))
 	fuzzOpen(f, file, repage(f, file, 6, 1))
+}
+
+// A chain may have many links whose streams differ, each with the longest
+// blocks: they share the decoder's buffers.
+func TestOggFLACChainSharesBuffers(t *testing.T) {
+	packets := oggPackets(t, fileBytes(t, "flac/testdata/stereo.oga"))
+	var chain []byte
+	for i := range 200 {
+		first := slices.Clone(packets[0])
+		binary.BigEndian.PutUint16(first[7:], 1)
+		binary.BigEndian.PutUint16(first[19:], 65535) // the largest block
+		first[35] = byte(i & 1)                       // another MD5
+		comment := slices.Clone(packets[1])
+		comment[0] |= 0x80
+		w := oggtest.Writer{Serial: uint32(i)}
+		chain = append(chain, slices.Concat(w.Packets(oggtest.BOS, 0, first), w.Packets(0, 0, comment),
+			w.Packets(oggtest.EOS, 4608, packets[2]))...)
+	}
+	var a, b runtime.MemStats
+	runtime.ReadMemStats(&a)
+	s := openBytes(t, chain)
+	got, err := readAll(s)
+	runtime.ReadMemStats(&b)
+	if err != nil || len(got) != 200*4608*2 {
+		t.Fatalf("%d samples, %v", len(got), err)
+	}
+	// The test's own copy of the samples takes a part of this.
+	if n := b.TotalAlloc - a.TotalAlloc; n > 64<<20 {
+		t.Errorf("%d bytes allocated for %d bytes of input", n, len(chain))
+	}
 }

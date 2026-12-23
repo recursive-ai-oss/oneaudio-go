@@ -18,6 +18,7 @@ const (
 	ok        status = iota
 	shortData        // the data ends inside the frame
 	corrupt
+	invalid // a frame with a good checksum that cannot be decoded
 )
 
 var (

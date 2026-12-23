@@ -111,15 +111,14 @@ func (m *oggMapping) Activate(l oggfile.Link) error {
 	if m.dec.info == k.info {
 		return nil
 	}
-	d, err := makeDecoder(k.info, k.layout, m.opts.Limits)
-	if err != nil {
+	first, format := m.dec.info.Channels == 0, m.dec.format
+	if err := m.dec.configure(k.info, k.layout, m.opts.Limits); err != nil {
 		return err
 	}
 	// The layout is the first link's: the format of a file does not change.
-	if m.dec.info.Channels != 0 {
-		d.format = m.dec.format
+	if !first {
+		m.dec.format = format
 	}
-	*m.dec = *d
 	return nil
 }
 
