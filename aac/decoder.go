@@ -51,7 +51,10 @@ type Decoder struct {
 	work   [frameSize / 2]complex64
 }
 
-const noiseSeed = 0x1f2e3d4c
+// noiseSeed starts the generator of perceptual noise substitution. ISO/IEC
+// 14496-3 4.6.13 asks only for random values, so the generator and its seed
+// are a free choice; the state must not be zero.
+const noiseSeed = 2463534242
 
 // NewDecoder returns a decoder for the stream that config, an
 // AudioSpecificConfig, describes. AAC LC with one or two channels and a
