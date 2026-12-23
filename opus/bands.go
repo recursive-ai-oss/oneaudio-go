@@ -21,17 +21,24 @@ const (
 	thetaTwoN   = 16
 )
 
-// pvqU counts pulse vectors: V(n,k) = pvqU[n][k] + pvqU[n][k+1] vectors have n
-// dimensions and k pulses (RFC 6716 4.3.4.2). Entries past 32 bits saturate;
-// no valid band reaches them.
-var pvqU = func() *[maxBandWidth + 1][256]uint32 {
-	// A row has 256 entries so that a masked index needs no bounds check.
-	u := new([maxBandWidth + 1][256]uint32)
+// pvqU counts pulse vectors: V(n,k) = pvqU[k][n] + pvqU[k+1][n] vectors have
+// n dimensions and k pulses (RFC 6716 4.3.4.2). Entries past 32 bits
+// saturate; no valid band reaches them.
+//
+// The count is symmetric in its arguments, U(n,k) = U(k,n), and the table holds
+// both, so that each search of decodeVector can walk along a row: over the
+// dimensions in the rows of one or two pulse numbers, and down the pulses in
+// the row of one dimension.
+var pvqU = func() *[256][256]uint32 {
+	// Rows and columns of 256 entries, so that a masked index needs no bounds
+	// check.
+	u := new([256][256]uint32)
 	u[0][0] = 1
-	for n := 1; n <= maxBandWidth; n++ {
-		for k := 1; k <= maxPulses+1; k++ {
-			v := uint64(u[n-1][k]) + uint64(u[n][k-1]) + uint64(u[n-1][k-1])
-			u[n][k] = uint32(min(v, math.MaxUint32))
+	for k := 1; k <= maxPulses+1; k++ {
+		for n := 1; n <= maxBandWidth; n++ {
+			v := uint64(u[k][n-1]) + uint64(u[k-1][n]) + uint64(u[k-1][n-1])
+			u[k][n] = uint32(min(v, math.MaxUint32))
+			u[n][k] = u[k][n]
 		}
 	}
 	return u
@@ -41,33 +48,25 @@ var pvqU = func() *[maxBandWidth + 1][256]uint32 {
 // whole numbers and returns the sum of their squares.
 func decodeVector(d *rangeDecoder, y []float32, k int) (yy int32) {
 	n := len(y)
-	total := uint64(pvqU[n][k]) + uint64(pvqU[n][(k+1)&0xff])
+	clear(y)
+	total := uint64(pvqU[k&0xff][n&0xff]) + uint64(pvqU[(k+1)&0xff][n&0xff])
 	i := d.uint(uint32(min(total, math.MaxUint32)))
-	for j := 0; j < n-2; j++ {
-		if k <= 1 {
-			// At most one pulse is left. Its position is counted from the
-			// start of the index range if positive, from the end if not.
-			clear(y[j:])
-			if k == 1 {
-				// The index is in range for every codebook that fits 32
-				// bits; the limit keeps it so for any other.
-				m := uint32(n - j)
-				i = min(i, 2*m-1)
-				if i < m {
-					y[j+int(i)] = 1
-				} else {
-					y[j+int(2*m-1-i)] = -1
-				}
+	j := 0
+scan:
+	for k > 1 && j < n-2 {
+		fewer, more := &pvqU[k&0xff], &pvqU[(k+1)&0xff]
+		var p, q uint32
+		for {
+			p, q = fewer[(n-j)&0xff], more[(n-j)&0xff]
+			// Whether i lies outside [p, q), in one comparison.
+			if i-p >= q-p {
+				break
 			}
-			return yy + int32(k)
-		}
-		row := &pvqU[n-j]
-		p, q := row[k&0xff], row[(k+1)&0xff]
-		// No pulse here, the most common case in a wide band.
-		if i >= p && i < q {
+			// No pulse here, the most common case in a wide band.
 			i -= p
-			y[j] = 0
-			continue
+			if j++; j >= n-2 {
+				break scan
+			}
 		}
 		// All ones when the value lies in the negative half.
 		var sign int32
@@ -76,6 +75,14 @@ func decodeVector(d *rangeDecoder, y []float32, k int) (yy int32) {
 			i -= q
 		}
 		from := k
+		if p > i && n-j == 3 {
+			// U(3,k) is 2k(k-1)+1.
+			if k, p = 0, 0; i > 0 {
+				k = (1 + int(math.Sqrt(float64(2*i-1)))) >> 1
+				p = uint32(2*k*(k-1) + 1)
+			}
+		}
+		row := &pvqU[(n-j)&0xff]
 		for p > i && k > 0 {
 			k--
 			p = row[k&0xff]
@@ -84,6 +91,23 @@ func decodeVector(d *rangeDecoder, y []float32, k int) (yy int32) {
 		v := int32(from - k)
 		yy += v * v
 		y[j] = float32((v + sign) ^ sign)
+		j++
+	}
+	if j < n-2 {
+		// At most one pulse is left. Its position is counted from the start of
+		// the index range if positive, from the end if not.
+		if k == 1 {
+			// The index is in range for every codebook that fits 32 bits; the
+			// limit keeps it so for any other.
+			m := uint32(n - j)
+			i = min(i, 2*m-1)
+			if i < m {
+				y[j+int(i)] = 1
+			} else {
+				y[j+int(2*m-1-i)] = -1
+			}
+		}
+		return yy + int32(k)
 	}
 	// The last two bins in closed form: U(2,k) is 2k-1 and U(1,k) is 1.
 	var sign int32

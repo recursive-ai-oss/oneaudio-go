@@ -334,3 +334,46 @@ func TestInverseFFT(t *testing.T) {
 		}
 	}
 }
+
+// The pulse vectors are those of the procedure of RFC 6716 4.3.4.2, taken one
+// position at a time.
+func TestDecodeVector(t *testing.T) {
+	u := func(n, k int) uint64 { return uint64(pvqU[n][k]) }
+	buf := make([]byte, 64)
+	for seed := range 20000 {
+		for i := range buf {
+			buf[i] = byte((seed*31 + i*97) * (seed + 13) >> 3)
+		}
+		n, k := 2+seed%23, 1+seed%37
+		if u(n, k)+u(n, k+1) > math.MaxUint32 {
+			continue
+		}
+		var d, ref rangeDecoder
+		d.init(buf)
+		ref.init(buf)
+		var got, want [32]float32
+		yy := decodeVector(&d, got[:n], k)
+		i := uint64(ref.uint(uint32(u(n, k) + u(n, k+1))))
+		sum := int32(0)
+		for j := range n {
+			m, sign, from := n-j, 1, k
+			if i >= u(m, k+1) {
+				sign, i = -1, i-u(m, k+1)
+			}
+			if m == 1 {
+				want[j] = float32(sign * k)
+				sum += int32(k * k)
+				break
+			}
+			for u(m, k) > i {
+				k--
+			}
+			i -= u(m, k)
+			want[j] = float32(sign * (from - k))
+			sum += int32((from - k) * (from - k))
+		}
+		if got != want || yy != sum || d.val != ref.val || d.rng != ref.rng {
+			t.Fatalf("seed %d, n %d: %v (%d), want %v (%d)", seed, n, got[:n], yy, want[:n], sum)
+		}
+	}
+}
