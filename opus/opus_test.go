@@ -334,3 +334,75 @@ func TestInverseFFT(t *testing.T) {
 		}
 	}
 }
+
+// The pulse vectors are those of the procedure of RFC 6716 4.3.4.2, taken one
+// position at a time.
+func TestDecodeVector(t *testing.T) {
+	u := func(n, k int) uint64 { return uint64(pvqU[n][k]) }
+	buf := make([]byte, 64)
+	for seed := range 20000 {
+		for i := range buf {
+			buf[i] = byte((seed*31 + i*97) * (seed + 13) >> 3)
+		}
+		n, k := 2+seed%23, 1+seed%37
+		if u(n, k)+u(n, k+1) > math.MaxUint32 {
+			continue
+		}
+		var d, ref rangeDecoder
+		d.init(buf)
+		ref.init(buf)
+		var got, want [32]float32
+		yy := decodeVector(&d, got[:n], k)
+		i := uint64(ref.uint(uint32(u(n, k) + u(n, k+1))))
+		sum := int32(0)
+		for j := range n {
+			m, sign, from := n-j, 1, k
+			if i >= u(m, k+1) {
+				sign, i = -1, i-u(m, k+1)
+			}
+			if m == 1 {
+				want[j] = float32(sign * k)
+				sum += int32(k * k)
+				break
+			}
+			for u(m, k) > i {
+				k--
+			}
+			i -= u(m, k)
+			want[j] = float32(sign * (from - k))
+			sum += int32((from - k) * (from - k))
+		}
+		if got != want || yy != sum || d.val != ref.val || d.rng != ref.rng {
+			t.Fatalf("seed %d, n %d: %v (%d), want %v (%d)", seed, n, got[:n], yy, want[:n], sum)
+		}
+	}
+}
+
+// The rotation of stride 1, which takes two steps at once, agrees with the
+// steps of RFC 6716 4.3.4.3 taken singly.
+func TestRotate(t *testing.T) {
+	for n := 3; n < 40; n++ {
+		var x [40]float32
+		for i := range x {
+			x[i] = float32(i%17) - 8
+		}
+		y := x
+		c, s := float32(0.8), float32(0.6)
+		rotate(x[:n], 1, c, s)
+		for i := 0; i < n-1; i++ {
+			a, b := y[i], y[i+1]
+			y[i+1] = c*b + s*a
+			y[i] = c*a - s*b
+		}
+		for i := n - 3; i >= 0; i-- {
+			a, b := y[i], y[i+1]
+			y[i+1] = c*b + s*a
+			y[i] = c*a - s*b
+		}
+		for i := range x {
+			if math.Abs(float64(x[i]-y[i])) > 1e-4 {
+				t.Fatal(n, i, x[i], y[i])
+			}
+		}
+	}
+}
