@@ -37,8 +37,9 @@ var pvqU = func() *[maxBandWidth + 1][256]uint32 {
 	return u
 }()
 
-// decodeVector reads the k pulses of a band, of at least two bins, into y.
-func decodeVector(d *rangeDecoder, y []int32, k int) {
+// decodeVector reads the k pulses of a band, of at least two bins, into y as
+// whole numbers and returns the sum of their squares.
+func decodeVector(d *rangeDecoder, y []float32, k int) (yy int32) {
 	n := len(y)
 	total := uint64(pvqU[n][k]) + uint64(pvqU[n][(k+1)&0xff])
 	i := d.uint(uint32(min(total, math.MaxUint32)))
@@ -54,24 +55,31 @@ func decodeVector(d *rangeDecoder, y []int32, k int) {
 					y[j+int(2*m-1-i)] = -1
 				}
 			}
-			return
+			return yy + int32(k)
 		}
 		row := &pvqU[n-j]
-		p := row[(k+1)&0xff]
+		p, q := row[k&0xff], row[(k+1)&0xff]
+		// No pulse here, the most common case in a wide band.
+		if i >= p && i < q {
+			i -= p
+			y[j] = 0
+			continue
+		}
 		// All ones when the value lies in the negative half.
 		var sign int32
-		if i >= p {
+		if i >= q {
 			sign = -1
-			i -= p
+			i -= q
 		}
 		from := k
-		p = row[k&0xff]
 		for p > i && k > 0 {
 			k--
 			p = row[k&0xff]
 		}
 		i -= min(p, i)
-		y[j] = (int32(from-k) + sign) ^ sign
+		v := int32(from - k)
+		yy += v * v
+		y[j] = float32((v + sign) ^ sign)
 	}
 	// The last two bins in closed form: U(2,k) is 2k-1 and U(1,k) is 1.
 	var sign int32
@@ -83,12 +91,15 @@ func decodeVector(d *rangeDecoder, y []int32, k int) {
 	if left > 0 {
 		i -= uint32(2*left - 1)
 	}
-	y[n-2] = (int32(k-left) + sign) ^ sign
+	v := int32(k - left)
+	yy += v*v + int32(left*left)
+	y[n-2] = float32((v + sign) ^ sign)
 	sign = 0
 	if left > 0 && i >= 1 {
 		sign = -1
 	}
-	y[n-1] = (int32(left) + sign) ^ sign
+	y[n-1] = float32((int32(left) + sign) ^ sign)
+	return yy
 }
 
 func sqrt32(x float32) float32 { return float32(math.Sqrt(float64(x))) }
@@ -613,32 +624,25 @@ func (q *bandDecoder) quant(x, y []float32, b, blocks int, lowband []float32, lm
 
 // pulses decodes a band's pulse vector (RFC 6716 4.3.4.2).
 func (q *bandDecoder) pulses(x []float32, k, blocks int, gain float32) int {
-	var buf [maxBandWidth]int32
-	y := buf[:len(x)]
-	decodeVector(q.d, y, k)
-	var ryy int32
-	for _, v := range y {
-		ryy += v * v
-	}
-	g := gain / sqrt32(float32(ryy))
-	x = x[:len(y)]
-	for i, v := range y {
-		x[i] = g * float32(v)
-	}
-	unspread(x, blocks, k, q.spread)
-	if blocks <= 1 {
-		return 1
-	}
-	n0 := len(x) / blocks
-	mask := 0
-	for i := range blocks {
-		for _, v := range y[i*n0 : (i+1)*n0] {
-			if v != 0 {
-				mask |= 1 << i
-				break
+	g := gain / sqrt32(float32(decodeVector(q.d, x, k)))
+	mask := 1
+	if blocks > 1 {
+		// Which blocks have a pulse, before the spreading moves them.
+		n0 := len(x) / blocks
+		mask = 0
+		for i := range blocks {
+			for _, v := range x[i*n0 : (i+1)*n0] {
+				if v != 0 {
+					mask |= 1 << i
+					break
+				}
 			}
 		}
 	}
+	for i := range x {
+		x[i] *= g
+	}
+	unspread(x, blocks, k, q.spread)
 	return mask
 }
 
