@@ -553,3 +553,52 @@ func TestUnfitHeaderIsGivenUp(t *testing.T) {
 		t.Fatal("the next header does not start the high band")
 	}
 }
+
+// ISO/IEC 14496-3, 4.6.18.7.5: the gain of a band is found with an epsilon of 1
+// on the standard's scale, a quarter on this one, and the limiter compares the
+// sums of a limiter band with next to nothing added. A band as weak as epsilon
+// therefore comes out at exactly the energy of its envelope.
+func TestGainOfWeakBands(t *testing.T) {
+	var bands bandTables
+	var patches patching
+	h := testHeader
+	h.limiterGains = 1
+	if !bands.build(&h, 48000) || !patches.build(&bands, &h, 48000) {
+		t.Fatal("no tables")
+	}
+	const reference = 1024
+	var s hfState
+	var l levels
+	d := sbrData{grid: sbrGrid{nEnv: 1, nNoise: 1, transient: -1, borders: [6]int{0, timeSlots}, noiseBorders: [3]int{0, timeSlots}}}
+	for i := range d.env {
+		d.env[i] = reference
+	}
+	kx, top := bands.crossover(), bands.top()
+	for i := range s.x {
+		for k := kx; k < top; k++ {
+			s.x[i][k] = 0.5 // an energy of a quarter
+		}
+	}
+	s.adjust(&d, &bands, &patches, &h, &l)
+	for k := kx; k < top; k++ {
+		if got := energy(s.x[0][k]); got < 0.999*reference || got > 1.001*reference {
+			t.Fatalf("band %d: energy %g, want %d", k, got, reference)
+		}
+	}
+}
+
+// Weak bands set their own limit: with 1 added to the sums of the limiter band,
+// as TS 26.410 does, gains that belong there would be cut.
+func TestLimiterOfWeakBands(t *testing.T) {
+	p := patching{nLimiter: 1}
+	p.limiter[1] = 2
+	var l levels
+	for k := range 2 {
+		l.reference[k], l.estimate[k], l.gain[k] = 16, 0.01, 48
+	}
+	l.limit(&p, 1, false)
+	// Not limited, and too weak to be made up in full: the boost is at its most.
+	if want := float32(48 * 2.51188643); l.gain[0] < 0.999*want || l.gain[0] > 1.001*want {
+		t.Fatalf("gain %g, want %g", l.gain[0], want)
+	}
+}

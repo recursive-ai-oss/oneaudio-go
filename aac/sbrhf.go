@@ -9,6 +9,17 @@ var smoothFilter = [4]float32{0.66666666666666, 0.36516383427084, 0.146994335208
 
 var limiterGains = [4]float64{0.5011932025, 1, 1.9952692516, 1e20}
 
+// The constants that keep the gains of ISO/IEC 14496-3, 4.6.18.7.5 finite. Its
+// epsilon of 1, added to the energy of a subband, is stated for subband values
+// twice the size of these, so it is a quarter here; TS 26.410 adds 1 on its own
+// half scale, which is audible where a gain made for a near silent band is
+// smoothed into a loud one. Its epsilon_0, in the sums over a limiter band, is
+// too small for the scale to matter.
+const (
+	epsilon  = 0.25
+	epsilon0 = 1e-12
+)
+
 type hfState struct {
 	x       [slotCount]slot             // subband samples, the first six from the last frame
 	history [2][analysisBands]complex64 // the two samples before them
@@ -210,7 +221,7 @@ func (s *hfState) adjust(d *sbrData, t *bandTables, p *patching, h *sbrHeader, l
 					noiseBand++
 				}
 				reference, q := values[0], noise[noiseBand]
-				estimate := l.estimate[k] + 1
+				estimate := l.estimate[k] + epsilon
 				b := 1 + q
 				l.reference[k] = reference
 				l.noise[k] = reference * q / b
@@ -264,7 +275,7 @@ func (l *levels) limit(p *patching, choice float32, flat bool) {
 	const highest, boost = 1e10, 2.51188643
 	for c := range p.nLimiter {
 		from, to := p.limiter[c], p.limiter[c+1]
-		reference, estimate := float32(1), float32(1)
+		reference, estimate := float32(epsilon0), float32(epsilon0)
 		for k := from; k < to; k++ {
 			reference += l.reference[k]
 			estimate += l.estimate[k]
@@ -276,7 +287,7 @@ func (l *levels) limit(p *patching, choice float32, flat bool) {
 				l.gain[k] = most
 			}
 		}
-		made := float32(0)
+		made := float32(epsilon0)
 		for k := from; k < to; k++ {
 			made += l.gain[k] * l.estimate[k]
 			switch {
@@ -285,9 +296,6 @@ func (l *levels) limit(p *patching, choice float32, flat bool) {
 			case !flat:
 				made += l.noise[k]
 			}
-		}
-		if made == 0 {
-			made = 1e-12
 		}
 		f := min(reference/made, boost)
 		for k := from; k < to; k++ {
