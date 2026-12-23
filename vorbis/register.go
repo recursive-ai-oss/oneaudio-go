@@ -116,10 +116,11 @@ func (m *oggMapping) Activate(l oggfile.Link) error {
 	return nil
 }
 
-// Restart implements the reader's reset of Duration: the packets that follow
-// are of link l, and the first of them gives no frames.
+// Restart says that the packets that follow are of link l and do not continue
+// those before, as after a lost page: the first of them only primes the overlap.
 func (m *oggMapping) Restart(l oggfile.Link) {
 	m.modes, m.previous = l.Setup.(*oggLink).modes, 0
+	m.dec.Reset()
 }
 
 func (m *oggMapping) Duration(packet []byte) int {

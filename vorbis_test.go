@@ -246,6 +246,21 @@ func TestOggVorbisDamage(t *testing.T) {
 	if places, _ := s.Skipped(); err != nil || len(got) != len(all) || places != 1 {
 		t.Fatalf("a lost page: %d samples of %d, %d places, %v", len(got), len(all), places, err)
 	}
+	// Silence stands for the lost page and for the block that only primes the
+	// overlap again; the rest is as before.
+	_, frames := vorbisLinear(t, packets)
+	from, to := 0, 0
+	for i, n := range frames[:13] {
+		if i < 8 {
+			from += n
+		}
+		to += n
+	}
+	want := slices.Clone(all)
+	clear(want[2*from : 2*to])
+	if !slices.Equal(got, want) {
+		t.Fatal("a lost page changed more than its own place")
+	}
 	if _, err := readAll(openBytes(t, lost, oneaudio.Strict())); err == nil {
 		t.Fatal("a strict stream passed over a lost page")
 	}

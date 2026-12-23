@@ -32,8 +32,9 @@ type Codec interface {
 // after the first is the last.
 type headerEnder interface{ LastHeader(packet []byte) bool }
 
-// restarter is a Codec whose Duration depends on the packets before. Restart
-// says that those asked about next are the packets of l, from any point of it.
+// restarter is a Codec whose packets depend on those before. Restart says that
+// the next are packets of l from any point of it: its Duration and its decoder
+// forget what came before.
 type restarter interface{ Restart(l Link) }
 
 // Link is what the headers of one link say.
@@ -516,6 +517,9 @@ func (d *Demuxer) Next(p *core.Packet) error {
 		lost, err := d.asm.Add(page)
 		if err != nil {
 			return err
+		}
+		if lost {
+			d.restart(d.cur.Link)
 		}
 		if err := d.collect(); err != nil {
 			d.done = io.EOF
