@@ -34,8 +34,9 @@ func (a *Assembler) Reset() {
 // jumped, or a continuing packet has no beginning or no end. What is left of
 // such a packet is dropped. On the first page given to an Assembler, or the
 // first after Reset, the end of a packet begun earlier is dropped and is not a
-// loss. The error wraps ErrLimit for a packet over MaxPacketBytes, which is
-// dropped too.
+// loss. The error wraps ErrLimit for a packet spanning pages that is over
+// MaxPacketBytes, which is dropped; Next is still to be called, and gives the
+// other packets of the page.
 func (a *Assembler) Add(p *Page) (lost bool, err error) {
 	if a.started && p.Sequence != a.sequence+1 {
 		lost = true
@@ -59,25 +60,25 @@ func (a *Assembler) Add(p *Page) (lost bool, err error) {
 	a.started, a.sequence = true, p.Sequence
 	a.segs, a.body = p.Segments, p.Body
 
-	// The size of what will be held after this page.
-	tail, ends := 0, false
-	for i := len(p.Segments) - 1; i >= 0 && p.Segments[i] == 255; i-- {
-		tail += 255
-	}
-	for _, s := range p.Segments {
-		if s < 255 {
-			ends = true
-			break
-		}
-	}
+	// A packet continued from earlier pages is judged by what this page adds
+	// to it, whether or not it ends here.
 	limit := a.MaxPacketBytes
 	if limit <= 0 {
 		limit = 16 << 20
 	}
-	if !ends && a.holding && len(a.partial)+tail > limit {
-		a.holding, a.dropping = false, true
-		a.partial = a.partial[:0]
-		err = core.Errorf(core.ErrLimit, 0, p.Offset, "packet of more than %d bytes", limit)
+	if a.holding {
+		n := len(a.partial)
+		for _, s := range p.Segments {
+			n += int(s)
+			if s < 255 {
+				break
+			}
+		}
+		if n > limit {
+			a.holding, a.dropping = false, true
+			a.partial = a.partial[:0]
+			err = core.Errorf(core.ErrLimit, 0, p.Offset, "packet of more than %d bytes", limit)
+		}
 	}
 	return lost, err
 }

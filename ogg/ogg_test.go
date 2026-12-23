@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"slices"
 	"testing"
 
 	"recursiveai.org/go/oneaudio"
@@ -189,4 +190,35 @@ func FuzzReader(f *testing.F) {
 		}
 		ogg.ParsePage(b)
 	})
+}
+
+// The limit holds also for the page that completes a packet.
+func TestPacketLimitOnLastPage(t *testing.T) {
+	w := &oggtest.Writer{Serial: 7}
+	pages := [][]byte{
+		w.Raw(oggtest.BOS, -1, []byte{255, 255}, fill(510, 'a')),
+		w.Raw(oggtest.Continued, 3, []byte{255, 100, 4}, fill(359, 'b')),
+	}
+	a := ogg.Assembler{MaxPacketBytes: 600}
+	var got []int
+	for i, b := range pages {
+		p, _, err := ogg.ParsePage(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = a.Add(&p)
+		if over := i == 1; errors.Is(err, ogg.ErrLimit) != over {
+			t.Fatalf("page %d: %v", i, err)
+		}
+		for {
+			pk, ok := a.Next()
+			if !ok {
+				break
+			}
+			got = append(got, len(pk))
+		}
+	}
+	if !slices.Equal(got, []int{4}) {
+		t.Fatalf("packets of %v bytes, want the one after the long one", got)
+	}
 }
