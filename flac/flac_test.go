@@ -482,3 +482,22 @@ func TestCheckAgreesWithDecoding(t *testing.T) {
 		t.Fatal("no frames")
 	}
 }
+
+func TestDamagedPacketsAllocateNothing(t *testing.T) {
+	data := append([]byte("fLaC"), metadataBlock(0, true, streamInfo(64, 2, 0))...)
+	d, err := NewDecoder(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	damaged := verbatim(0, 64, 64, 2)
+	damaged[20] ^= 1
+	dst := make([]float32, 128)
+	for _, p := range [][]byte{{0xff}, damaged} {
+		if _, err := d.Decode(p, dst); !errors.Is(err, ErrFormat) {
+			t.Fatal(err)
+		}
+		if n := testing.AllocsPerRun(20, func() { d.Decode(p, dst) }); n != 0 {
+			t.Errorf("%v allocations for a damaged packet", n)
+		}
+	}
+}

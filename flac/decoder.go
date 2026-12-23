@@ -20,6 +20,8 @@ type Decoder struct {
 	// measuring it, so that it is not decoded twice.
 	ready      []byte
 	readyCount int
+
+	badHeader, badFrame error // see damaged
 }
 
 // NewDecoder returns a decoder for the frames of the stream that config
@@ -143,7 +145,7 @@ func (d *Decoder) packet(b []byte, room int) (int, error) {
 	}
 	var h header
 	if parseHeader(b, &h) != ok {
-		return 0, core.Errorf(core.ErrFormat, core.FLAC, -1, "bad frame header")
+		return 0, d.damaged(&d.badHeader, "bad frame header")
 	}
 	if !d.matches(&h) {
 		return 0, core.Errorf(errors.ErrUnsupported, core.FLAC, -1, "the format changes inside the stream")
@@ -157,9 +159,18 @@ func (d *Decoder) packet(b []byte, room int) (int, error) {
 	}
 	d.ready = nil
 	if n, st := d.decode(b, &h); st != ok || n != len(b) {
-		return 0, core.Errorf(core.ErrFormat, core.FLAC, -1, "damaged frame")
+		return 0, d.damaged(&d.badFrame, "damaged frame")
 	}
 	return h.blockSize, nil
+}
+
+// damaged returns the error for a damaged packet, made once: a stream may hold
+// one in every byte, and each must not cost an allocation.
+func (d *Decoder) damaged(err *error, reason string) error {
+	if *err == nil {
+		*err = core.Errorf(core.ErrFormat, core.FLAC, -1, "%s", reason)
+	}
+	return *err
 }
 
 // matches reports whether a frame has the stream's format.
