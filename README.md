@@ -32,8 +32,8 @@ for {
 - **Made for players.** `SeekFrame` lands on the exact sample frame, the silence
   encoders add is trimmed where the file records it, and a damaged stretch is
   skipped with the timeline kept.
-- **Accurate.** FLAC is bit-exact, MP3 is within the ISO compliance test's
-  full-accuracy limits on all its Layer III streams, and Opus passes all twelve of
+- **Accurate.** FLAC is bit-exact, MP3 is rated fully accurate by the ISO
+  compliance test on all its Layer III streams, and Opus passes all twelve of
   the RFC's test vectors.
 - **Also decodes packets.** If your audio comes out of a video file, an `.m4a` or
   the network as separate compressed packets, `NewDecoder` decodes them one by
@@ -80,4 +80,6 @@ for playing a file, decoding packets and reading Ogg pages.
 ## Licence
 
 MIT or Apache-2.0, at your choice ([MIT](LICENSE-MIT),
-[Apache-2.0](LICENSE-APACHE)). See [third-party notices](THIRD-PARTY-NOTICES.md).
+[Apache-2.0](LICENSE-APACHE)). Some constant
+tables come from the Opus specification, whose licence is in the
+[notices](THIRD-PARTY-NOTICES.md).
