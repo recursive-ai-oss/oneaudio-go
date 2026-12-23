@@ -52,3 +52,47 @@ func TestOpenADTS(t *testing.T) {
 		t.Error(places, "places skipped")
 	}
 }
+
+// A Stream asks the decoder how far back to start: with parametric stereo that
+// is far enough to meet its settings again.
+func TestSeekParametricStereoADTS(t *testing.T) {
+	file, err := os.ReadFile("aac/testdata/tone-he2.aac")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := oneaudio.Open(bytes.NewReader(file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := s.Format(); f.SampleRate != 44100 || f.Channels != 2 {
+		t.Fatal(f)
+	}
+	var linear []float32
+	buf := make([]float32, 2*4096)
+	for {
+		n, err := s.Read(buf)
+		linear = append(linear, buf[:2*n]...)
+		if err == io.EOF {
+			break
+		} else if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for at := 0; at+4096 <= len(linear)/2; at += 5000 {
+		if err := s.SeekFrame(int64(at)); err != nil {
+			t.Fatal(err)
+		}
+		for got := 0; got < 4096; {
+			n, err := s.Read(buf[:2*(4096-got)])
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, v := range buf[:2*n] {
+				if d := v - linear[2*(at+got)+i]; d > 1e-3 || d < -1e-3 {
+					t.Fatalf("a seek to frame %d differs by %g", at, d)
+				}
+			}
+			got += n
+		}
+	}
+}
