@@ -43,33 +43,70 @@ func (d fileDecoder) Decode(packet []byte, dst []float32) (int, error) {
 	return d.Decoder.Decode(packet, dst)
 }
 
-// maxHeld is the most packets that are put off. The decoder's state after a
-// packet depends on those before, ever less the older they are: these are at
-// least 2.5 s, more than any pre-skip and than the pre-roll of a seek with the
-// rest of the page it starts in, unless that holds more than these do.
-const maxHeld = 1024
+// The most packets that are put off, and the most bytes they may take. The
+// decoder's state after a packet depends on those before, ever less the older
+// they are: maxHeld packets are at least 2.5 s, more than any pre-skip and
+// than the pre-roll of a seek with the rest of the page it starts in, unless
+// that holds more than these do. A packet may be padded to any size, so the
+// oldest also go beyond maxHeldBytes, though never into the pre-roll.
+const (
+	maxHeld      = 1024
+	maxHeldBytes = 4 << 20
+)
 
-// heldPackets are the packets passed over, the oldest at next once all are in
-// use.
+// heldPackets are the packets passed over, one after another in data, oldest
+// first. Those before index first of packets are dropped.
 type heldPackets struct {
-	packets [][]byte
-	next, n int
+	data    []byte
+	packets []heldPacket
+	first   int
+	samples int // of the packets not dropped
+}
+
+type heldPacket struct{ at, size, samples int }
+
+func (h *heldPackets) clear() {
+	h.data, h.packets, h.first, h.samples = h.data[:0], h.packets[:0], 0, 0
+}
+
+// add puts packet, of the given length in samples, after the others and drops
+// from the front what is over the bounds while preroll samples remain.
+func (h *heldPackets) add(packet []byte, samples, preroll int) {
+	h.packets = append(h.packets, heldPacket{len(h.data), len(packet), samples})
+	h.data = append(h.data, packet...)
+	h.samples += samples
+	for h.first < len(h.packets) {
+		oldest := h.packets[h.first]
+		over := len(h.packets)-h.first > maxHeld || len(h.data)-oldest.at > maxHeldBytes
+		if !over || h.samples-oldest.samples < preroll {
+			break
+		}
+		h.samples -= oldest.samples
+		h.first++
+	}
+	// Move what is kept to the front once more is dropped than kept, so that
+	// the buffers stay within a few times what they hold.
+	if h.first == len(h.packets) {
+		h.clear()
+	} else if dead := h.packets[h.first].at; dead > len(h.data)-dead || h.first > maxHeld {
+		h.data = h.data[:copy(h.data, h.data[dead:])]
+		h.packets = h.packets[:copy(h.packets, h.packets[h.first:])]
+		h.first = 0
+		for i := range h.packets {
+			h.packets[i].at -= dead
+		}
+	}
 }
 
 func (d *Decoder) discard(packet []byte) error {
 	if len(packet) > d.limits.MaxPacketBytes {
 		return core.Errorf(core.ErrLimit, core.Opus, -1, "packet of %d bytes", len(packet))
 	}
-	if d.duration(packet) < 0 {
+	samples := d.duration(packet)
+	if samples < 0 {
 		return core.Errorf(core.ErrFormat, core.Opus, -1, "malformed packet")
 	}
-	h := &d.held
-	if h.next == len(h.packets) {
-		h.packets = append(h.packets, nil)
-	}
-	h.packets[h.next] = append(h.packets[h.next][:0], packet...)
-	h.next = (h.next + 1) % maxHeld
-	h.n = min(h.n+1, maxHeld)
+	d.held.add(packet, samples, d.Preroll().Frames)
 	return nil
 }
 
@@ -77,12 +114,16 @@ func (d *Decoder) discard(packet []byte) error {
 // and whose contents are then dropped.
 func (d *Decoder) replay(dst []float32) error {
 	h := &d.held
-	for ; h.n > 0; h.n-- {
-		if _, err := d.Decode(h.packets[(h.next-h.n+maxHeld)%maxHeld], dst); err != nil {
+	for _, p := range h.packets[h.first:] {
+		if _, err := d.Decode(h.data[p.at:p.at+p.size], dst); err != nil {
 			return err
 		}
 	}
-	h.next = 0
+	h.clear()
+	// An unusually long run is not held on to.
+	if cap(h.data) > 4*maxHeldBytes {
+		h.data = nil
+	}
 	return nil
 }
 

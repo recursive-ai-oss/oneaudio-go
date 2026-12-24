@@ -11,7 +11,9 @@
   between good ones somewhat less.
 - A chained Ogg Vorbis file with large setup headers could hold several times
   `Limits.MaxDecoderBytes`; only one link's tables are now kept.
-- The samples of a file are unchanged.
+- The samples of a file are unchanged, but for this one: in a chained Ogg file,
+  a link whose end trimmed more than its last packet put silence in and cut the
+  start of the next link. The next link now plays whole.
 - HE-AAC and HE-AAC v2: a packet decoder that seeks before it has read the start
   of a stream now asks `Preroll` for enough packets to meet the stream's settings,
   which are repeated about once a second, so the high band and the stereo image

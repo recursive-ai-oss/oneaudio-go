@@ -118,7 +118,7 @@ func (d *Decoder) Reset() {
 		s.reset()
 	}
 	d.frames, d.frameSize = 1, ms20
-	d.held.next, d.held.n = 0, 0
+	d.held.clear()
 }
 
 // split finds the part of data that belongs to each stream, calling use for

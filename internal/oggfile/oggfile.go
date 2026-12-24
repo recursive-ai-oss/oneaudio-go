@@ -618,7 +618,10 @@ func (d *Demuxer) emit(p *core.Packet) {
 	from := d.granule
 	to := max(from, min(from+n, d.limit))
 	d.granule = min(from+n, maxGranule)
-	pos := d.cur.base + from - d.cur.start - d.cur.PreSkip
+	// The end of the stream may trim more than one packet (RFC 7845 4.4):
+	// those wholly past it stand at the end, not beyond, which would read as
+	// missing audio.
+	pos := d.cur.base + min(from, d.limit) - d.cur.start - d.cur.PreSkip
 	skip, frames := int64(0), to-from
 	if d.number > 0 && pos < d.cur.base {
 		// A later link's pre-skip must not reach into the one before.
