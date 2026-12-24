@@ -34,13 +34,19 @@ for {
 - **Made for players.** `SeekFrame` lands on the exact sample frame, the silence
   encoders add is trimmed where the file records it, and a damaged stretch is
   skipped with the timeline kept.
-- **Accurate.** FLAC is bit-exact, MP3 and AAC stay within the full-accuracy limits
-  on the ISO test streams, and Opus passes all twelve of the RFC's test vectors.
+- **Accurate.** FLAC is bit-exact, MP3 and AAC stay within the error ISO allows a
+  full-accuracy decoder on its own test streams, and Opus passes all twelve of the
+  RFC's test vectors.
 - **Also decodes packets.** If your audio comes out of a video file, an `.m4a` or
   the network as separate compressed packets, `NewDecoder` decodes them one by
   one, and says how much to decode before a seek point.
 - **Safe on untrusted files.** Sizes are checked before memory is allocated, and
   limits can be set.
+- **Fast.** A minute of stereo music decodes in 42 to 189 ms on one core of a Ryzen
+  9 7950X3D. For MP3, AAC, FLAC and Vorbis files that is ahead of every other Go
+  decoder we measured without assembly; for Opus it is about level with the
+  fastest. Some decoders that use assembly are faster still
+  ([measurements](docs/speed.md)).
 - **Light at run time.** No goroutines, and no allocation per read or packet once
   warmed up.
 
@@ -62,7 +68,7 @@ Go 1.24 or later.
 | MP3 | MPEG-1, 2 and 2.5 Layer III, any bit rate mode | `.mp3` |
 | AAC | AAC LC, HE-AAC and HE-AAC v2, mono and stereo | `.aac` (ADTS) |
 | FLAC | 4 to 32 bits, 1 to 8 channels | `.flac`, Ogg FLAC |
-| Opus | all modes, 1 to 8 channels, at 48 kHz | `.opus` |
+| Opus | all modes, 1 to 8 channels, at 48 kHz | `.opus`, `.ogg` |
 | Vorbis | Vorbis I, 1 to 8 channels | `.ogg` |
 
 It does not open `.m4a`, `.mp4` or `.webm` files itself: take their packets with a
@@ -76,7 +82,8 @@ FLAC can also be read as exact integer samples, with
 ## Documentation
 
 [API reference](https://pkg.go.dev/recursiveai.org/go/oneaudio), with examples
-for playing a file, decoding packets and reading Ogg pages.
+for playing a file, decoding packets and reading Ogg pages. How fast it is and
+how that was measured: [speed](docs/speed.md).
 
 ## Licence
 
