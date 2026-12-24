@@ -44,6 +44,7 @@ type celtDecoder struct {
 	folded  [celtMaxFrame]float32
 	exc     [maxPeriod]float32
 	e       [celtMaxFrame + 2*celtOverlap]float32
+	fir     [lpcOrder + maxPeriod]float32 // a filter's input behind its history
 	pitch   [celtHistory / 2]float32
 	bands   bandDecoder
 }
@@ -293,6 +294,33 @@ func (s *celtDecoder) conceal(pcm []float32, lm int) {
 	s.lost++
 }
 
+// residual writes to out what is left of the signal after its prediction: x
+// holds the signal behind lpcOrder samples of history, newest last. Four
+// outputs are worked on at once, each a chain of additions that would
+// otherwise wait for itself; each adds in the same order as alone.
+func residual(out, x []float32, lpc *[lpcOrder]float32) {
+	i := 0
+	for ; i+4 <= len(out); i += 4 {
+		w := (*[lpcOrder + 4]float32)(x[i:])
+		s0, s1, s2, s3 := w[lpcOrder], w[lpcOrder+1], w[lpcOrder+2], w[lpcOrder+3]
+		for j, a := range lpc {
+			k := lpcOrder - 1 - j
+			s0 += a * w[k]
+			s1 += a * w[k+1]
+			s2 += a * w[k+2]
+			s3 += a * w[k+3]
+		}
+		out[i], out[i+1], out[i+2], out[i+3] = s0, s1, s2, s3
+	}
+	for ; i < len(out); i++ {
+		sum := x[lpcOrder+i]
+		for j, a := range lpc {
+			sum += a * x[lpcOrder+i-1-j]
+		}
+		out[i] = sum
+	}
+}
+
 // concealPitch extends the signal periodically through a linear prediction
 // model of the recent past (RFC 6716 4.4).
 func (s *celtDecoder) concealPitch(n int) {
@@ -324,20 +352,10 @@ func (s *celtDecoder) concealPitch(n int) {
 			}
 			levinson(lpc[:], ac[:])
 		}
-		var past [lpcOrder]float32
-		for i := range past {
-			past[i] = out[maxPeriod-1-i]
-		}
 		// The excitation is the residual of the prediction.
-		for i, v := range exc {
-			sum := v
-			for j, a := range lpc {
-				sum += a * past[j]
-			}
-			copy(past[1:], past[:])
-			past[0] = v
-			exc[i] = sum
-		}
+		copy(s.fir[:], out[maxPeriod-lpcOrder:maxPeriod])
+		copy(s.fir[lpcOrder:], exc)
+		residual(exc, s.fir[:], lpc)
 
 		period := min(pitch, maxPeriod/2)
 		e1, e2 := float32(1), float32(1)
@@ -362,17 +380,23 @@ func (s *celtDecoder) concealPitch(n int) {
 			t := out[offset+i]
 			s1 += t * t
 		}
-		for i := range past {
-			past[i] = out[maxPeriod-1-i]
-		}
-		for i := range e {
-			sum := fade * e[i]
-			for j, a := range lpc {
-				sum -= a * past[j]
+		// The prediction filter, run on the excitation from where the signal
+		// stands. y holds its output behind its history, newest last.
+		y := &s.fir
+		copy(y[:], out[maxPeriod-lpcOrder:maxPeriod])
+		for done := 0; done < length; {
+			part := e[done:min(done+maxPeriod, length)]
+			for i, v := range part {
+				sum := fade * v
+				w := (*[lpcOrder]float32)(y[i:])
+				for j, a := range lpc {
+					sum -= a * w[lpcOrder-1-j]
+				}
+				y[lpcOrder+i] = sum
+				part[i] = sum
 			}
-			copy(past[1:], past[:])
-			past[0] = sum
-			e[i] = sum
+			copy(y[:], y[len(part):len(part)+lpcOrder])
+			done += len(part)
 		}
 		var s2 float32
 		for _, v := range e {

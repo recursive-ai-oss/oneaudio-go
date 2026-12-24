@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Small crafted files could keep one `Stream.Read` or `SeekFrame` busy for
+  minutes, most of them in an Ogg file: a few kilobytes of Vorbis whose packets
+  are never heard decoded for seconds, at every seek again. Packets of which
+  nothing is heard are no longer decoded, beyond what later audio and a seek's
+  pre-roll depend on. FLAC seeks no longer decode the frames before their target.
+- Vorbis blocks that code only silence cost much less, and lost Opus packets
+  somewhat less.
+- A chained Ogg Vorbis file with large setup headers could hold several times
+  `Limits.MaxDecoderBytes`; only one link's tables are now kept.
+- The samples of a file are unchanged.
 - HE-AAC and HE-AAC v2: a packet decoder that seeks before it has read the start
   of a stream now asks `Preroll` for enough packets to meet the stream's settings,
   which are repeated about once a second, so the high band and the stereo image

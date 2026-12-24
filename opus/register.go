@@ -25,9 +25,65 @@ func init() {
 			if err != nil {
 				return nil, nil, err
 			}
-			return demux, m.dec, nil
+			return demux, fileDecoder{m.dec}, nil
 		},
 	})
+}
+
+// fileDecoder is the decoder of a file, which puts off the packets that are not
+// heard until one is that depends on them.
+type fileDecoder struct{ *Decoder }
+
+func (d fileDecoder) Discard(packet []byte) error { return d.discard(packet) }
+
+func (d fileDecoder) Decode(packet []byte, dst []float32) (int, error) {
+	if err := d.replay(dst); err != nil {
+		return 0, err
+	}
+	return d.Decoder.Decode(packet, dst)
+}
+
+// maxHeld is the most packets that are put off. The decoder's state after a
+// packet depends on those before, ever less the older they are: these are at
+// least 2.5 s, more than any pre-skip and than the pre-roll of a seek with the
+// rest of the page it starts in, unless that holds more than these do.
+const maxHeld = 1024
+
+// heldPackets are the packets passed over, the oldest at next once all are in
+// use.
+type heldPackets struct {
+	packets [][]byte
+	next, n int
+}
+
+func (d *Decoder) discard(packet []byte) error {
+	if len(packet) > d.limits.MaxPacketBytes {
+		return core.Errorf(core.ErrLimit, core.Opus, -1, "packet of %d bytes", len(packet))
+	}
+	if d.duration(packet) < 0 {
+		return core.Errorf(core.ErrFormat, core.Opus, -1, "malformed packet")
+	}
+	h := &d.held
+	if h.next == len(h.packets) {
+		h.packets = append(h.packets, nil)
+	}
+	h.packets[h.next] = append(h.packets[h.next][:0], packet...)
+	h.next = (h.next + 1) % maxHeld
+	h.n = min(h.n+1, maxHeld)
+	return nil
+}
+
+// replay decodes the packets put off, into dst, which has room for any packet
+// and whose contents are then dropped.
+func (d *Decoder) replay(dst []float32) error {
+	h := &d.held
+	for ; h.n > 0; h.n-- {
+		if _, err := d.Decode(h.packets[(h.next-h.n+maxHeld)%maxHeld], dst); err != nil {
+			return err
+		}
+	}
+	h.next = 0
+	return nil
 }
 
 // sniff looks for an OpusHead among the first pages of an Ogg stream.

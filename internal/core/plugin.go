@@ -22,7 +22,20 @@ import "io"
 // SeekTo, as at a link of a chained stream. Reset must not undo that, and
 // Format and MaxFrames stay as they were at Open. A Decode error wrapping
 // ErrFormat is damage, which Stream handles; any other error ends the stream.
-// Stream also decodes, and discards, the packets before a seek target.
+// Stream also hands the decoder the packets before a seek target, and all others
+// of which nothing will be heard: to Discard where the Decoder is a Discarder,
+// and to Decode otherwise.
+
+// Discarder is a Decoder that can pass over a packet of which nothing will be
+// heard for less than decoding it costs. A file may hold any number of them, all
+// read by one call of Stream, so a codec whose packets are dear to decode, or
+// small for what they decode to, implements it.
+type Discarder interface {
+	// Discard stands for Decode of packet where the samples are not wanted. It
+	// returns the error Decode would, and what is decoded afterwards is what it
+	// would be had packet been decoded. Reset drops what Discard has kept.
+	Discard(packet []byte) error
+}
 
 // Plugin is what a codec package registers.
 type Plugin struct {

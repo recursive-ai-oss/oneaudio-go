@@ -30,6 +30,8 @@ type Decoder struct {
 	// The framing of the last packet, for concealment.
 	frames, frameSize int
 	out               []float32 // one stream's decoded packet
+
+	held heldPackets // of a file: see register.go
 }
 
 const streamBytes = 160 << 10 // more than one stream's state
@@ -116,6 +118,7 @@ func (d *Decoder) Reset() {
 		s.reset()
 	}
 	d.frames, d.frameSize = 1, ms20
+	d.held.next, d.held.n = 0, 0
 }
 
 // split finds the part of data that belongs to each stream, calling use for

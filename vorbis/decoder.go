@@ -34,6 +34,11 @@ type Decoder struct {
 
 	previous int // block size of the last packet, 0 before the first
 
+	// The last packet, where it was passed over and tail does not hold its
+	// right half yet (see discard).
+	held     []byte
+	deferred bool
+
 	reader   bitReader
 	curves   []curve
 	spectrum [][]float32 // of each channel
@@ -104,7 +109,7 @@ func (d *Decoder) configure(s *setup) {
 	d.s, d.modes = s, s.modeInfo()
 	d.format = core.Format{SampleRate: s.info.SampleRate, Channels: ch, Codec: core.Vorbis,
 		Layout: core.DefaultLayout(ch)}
-	d.previous = 0
+	d.previous, d.deferred = 0, false
 	d.curves = resize(d.curves, ch)
 	d.spectrum, d.tail = resize(d.spectrum, ch), resize(d.tail, ch)
 	for c := range ch {
@@ -156,7 +161,7 @@ func (d *Decoder) Preroll() Preroll { return core.Preroll{Packets: 1} }
 
 // Reset forgets the last block, as after a seek. The next packet gives no
 // frames.
-func (d *Decoder) Reset() { d.previous = 0 }
+func (d *Decoder) Reset() { d.previous, d.deferred = 0, false }
 
 // Decode decodes one audio packet into dst and returns the number of frames: a
 // quarter of the last block size and of this one, so it varies from packet to
@@ -168,43 +173,91 @@ func (d *Decoder) Reset() { d.previous = 0 }
 // wrapping ErrFormat and also changes nothing. A packet that ends early is
 // normal in Vorbis and is decoded as far as it goes.
 func (d *Decoder) Decode(packet []byte, dst []float32) (frames int, err error) {
-	if len(packet) > d.limits.MaxPacketBytes {
-		return 0, core.Errorf(core.ErrLimit, core.Vorbis, -1, "packet of %d bytes", len(packet))
+	number, err := d.check(packet)
+	if err != nil {
+		return 0, err
 	}
-	number := d.modes.mode(packet)
-	if number < 0 {
-		return 0, core.Errorf(core.ErrFormat, core.Vorbis, -1, "not an audio packet")
-	}
-	mode := d.s.modes[number]
-	n := d.modes.blocks[mode.long]
+	n := d.modes.blocks[d.modes.long[number]]
 	if d.previous > 0 {
 		frames = (d.previous + n) / 4
 	}
-	ch := d.format.Channels
-	if len(dst) < frames*ch {
+	if len(dst) < frames*d.format.Channels {
 		return 0, io.ErrShortBuffer
 	}
+	if d.deferred {
+		// The check passed when the packet was held.
+		last, _ := d.check(d.held)
+		d.transform(d.held, last, nil)
+		d.deferred = false
+	}
+	if frames == 0 {
+		dst = nil
+	}
+	d.transform(packet, number, dst)
+	d.previous = n
+	return frames, nil
+}
+
+// discard stands for Decode where the samples are not wanted. A packet leaves
+// nothing behind but its block size and the right half of its block, and that
+// half only matters to the packet after it, so the packet is kept and
+// transformed when one is decoded that overlaps it. A file may hold any number
+// of packets that are never heard, each of a few bytes and dear to transform.
+func (d *Decoder) discard(packet []byte) error {
+	number, err := d.check(packet)
+	if err != nil {
+		return err
+	}
+	d.held = append(d.held[:0], packet...)
+	d.deferred = true
+	d.previous = d.modes.blocks[d.modes.long[number]]
+	return nil
+}
+
+// check returns the mode of an audio packet of the stream.
+func (d *Decoder) check(packet []byte) (mode int, err error) {
+	if len(packet) > d.limits.MaxPacketBytes {
+		return 0, core.Errorf(core.ErrLimit, core.Vorbis, -1, "packet of %d bytes", len(packet))
+	}
+	if mode = d.modes.mode(packet); mode < 0 {
+		return 0, core.Errorf(core.ErrFormat, core.Vorbis, -1, "not an audio packet")
+	}
+	return mode, nil
+}
+
+// transform decodes the block of a packet of the given mode, writes the frames
+// it completes to dst, unless that is nil, and keeps its right half.
+func (d *Decoder) transform(packet []byte, number int, dst []float32) {
+	mode := d.s.modes[number]
+	n := d.modes.blocks[mode.long]
+	ch := d.format.Channels
 	r := &d.reader
 	r.init(packet)
 	// The packet type, the mode, and for a long block the shapes of its
 	// window's sides, which follow from the neighbouring block sizes.
 	r.read(1 + ilog(len(d.s.modes)-1) + 2*mode.long)
 
-	d.spectra(&d.s.mappings[mode.mapping], mode.long, n/2)
+	silent := d.spectra(&d.s.mappings[mode.mapping], mode.long, n/2)
 
 	for c := range ch {
-		d.imdct[mode.long].Transform(d.block, d.spectrum[c][:n/2], d.work)
-		if frames > 0 {
+		if silent[c] {
+			clear(d.block[:n])
+		} else {
+			d.imdct[mode.long].Transform(d.block, d.spectrum[c][:n/2], d.work)
+		}
+		if dst != nil {
 			d.overlap(dst, waveOrder[ch][c], c, n)
 		}
 		copy(d.tail[c], d.block[n/2:n])
 	}
-	d.previous = n
-	return frames, nil
 }
 
-// spectra decodes the spectrum of each channel, m lines long (4.3.2 to 4.3.6).
-func (d *Decoder) spectra(mapping *mapping, long, m int) {
+// spectra decodes the spectrum of each channel, m lines long (4.3.2 to 4.3.6),
+// and says which of them are zero throughout. Such a channel needs no floor
+// curve and no transform, and two of them no uncoupling: the result is zero
+// whatever those would do. A packet of a few bytes can name the dearest curve
+// for every channel and code nothing to multiply it by.
+func (d *Decoder) spectra(mapping *mapping, long, m int) (zero [maxChannels]bool) {
 	s, r := d.s, &d.reader
 	ch := d.format.Channels
 	for c := range ch {
@@ -214,8 +267,9 @@ func (d *Decoder) spectra(mapping *mapping, long, m int) {
 			// The packet ends inside the floors: a silent block (4.3.2).
 			for c := range ch {
 				clear(d.spectrum[c][:m])
+				zero[c] = true
 			}
-			return
+			return zero
 		}
 	}
 
@@ -243,9 +297,16 @@ func (d *Decoder) spectra(mapping *mapping, long, m int) {
 		}
 	}
 
+	for c := range ch {
+		zero[c] = allZero(d.spectrum[c][:m])
+	}
 	for i := len(mapping.coupling) - 1; i >= 0; i-- {
 		k := mapping.coupling[i]
+		if zero[k.magnitude] && zero[k.angle] {
+			continue
+		}
 		uncouple(d.spectrum[k.magnitude][:m], d.spectrum[k.angle][:m])
+		zero[k.magnitude], zero[k.angle] = false, false
 	}
 
 	for c := range ch {
@@ -253,12 +314,24 @@ func (d *Decoder) spectra(mapping *mapping, long, m int) {
 		switch {
 		case !curve.used:
 			clear(d.spectrum[c][:m])
+			zero[c] = true
+		case zero[c]:
 		case f.one != nil:
 			f.one.apply(curve, d.spectrum[c][:m])
 		default:
 			f.zero.apply(curve, long, d.spectrum[c][:m])
 		}
 	}
+	return zero
+}
+
+func allZero(s []float32) bool {
+	for _, v := range s {
+		if v != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // uncouple undoes the square polar coupling of two channels (4.3.5). With t

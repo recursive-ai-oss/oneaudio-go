@@ -62,6 +62,8 @@ type oggDecoder struct{ *Decoder }
 
 func (oggDecoder) MaxFrames() int { return maxBlockSize }
 
+func (d oggDecoder) Discard(packet []byte) error { return d.discard(packet) }
+
 type oggMapping struct {
 	opts core.Options
 	dec  *Decoder
@@ -128,6 +130,15 @@ func (m *oggMapping) Duration(packet []byte) int {
 		return -1
 	}
 	return h.blockSize
+}
+
+// nativeDecoder is the decoder of a file of frames, which the demuxer has
+// already checked.
+type nativeDecoder struct{ *Decoder }
+
+func (d nativeDecoder) Discard([]byte) error {
+	d.ready = nil
+	return nil
 }
 
 // offsetReader makes offset 0 of r the byte at base.

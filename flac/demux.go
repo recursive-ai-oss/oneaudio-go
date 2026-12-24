@@ -43,6 +43,9 @@ type demuxer struct {
 	total  int64 // -1 when unknown
 	seek   []seekPoint
 
+	target  int64 // what SeekTo asked for: frames before it are not heard
+	skimmed bool  // the last frame was checked and not decoded
+
 	lost     bool  // looking for the next frame after damage
 	waste    int64 // bytes examined by failed attempts
 	reported bool  // the input's early end has been reported
@@ -131,6 +134,10 @@ func (m *demuxer) attempt() (n int, st status, err error) {
 			}
 		} else if m.h.blockSize > m.dec.maxBlock {
 			return m.h.size, corrupt, nil
+		} else if m.skimmed = !m.dec.verify && max(m.next, m.position(&m.h))+int64(m.h.blockSize) <= m.target; m.skimmed {
+			m.dec.skimming = true
+			n, st = m.dec.walk(w, &m.h)
+			m.dec.skimming = false
 		} else {
 			n, st = m.dec.decode(w, &m.h)
 		}
@@ -297,7 +304,9 @@ func (m *demuxer) emit(p *core.Packet, n int) error {
 		return err
 	}
 	*p = core.Packet{Data: data, Pos: pos, Frames: size}
-	m.dec.ready, m.dec.readyCount = data, size
+	if !m.skimmed {
+		m.dec.ready, m.dec.readyCount = data, size
+	}
 	return nil
 }
 
@@ -408,7 +417,7 @@ func (m *demuxer) SeekTo(pos int64) error {
 			}
 		}
 	}
-	m.next = at.pos
+	m.next, m.target = at.pos, pos
 	return m.reposition(at.offset)
 }
 

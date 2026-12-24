@@ -127,6 +127,42 @@ func (d *Decoder) DecodeInt(packet []byte, dst []int32) (int, error) {
 	return n, nil
 }
 
+// discard is what Decode does with a frame whose samples are not wanted: it
+// reads the frame to its checksum without writing them. A frame of a few bytes
+// may stand for 65535 samples of eight channels, and a file may hold any number
+// that are never heard.
+func (d *Decoder) discard(b []byte) error {
+	h, err := d.header(b)
+	if err != nil {
+		return err
+	}
+	d.skimming = true
+	n, st := d.walk(b, &h)
+	d.skimming = false
+	if st != ok || n != len(b) {
+		return d.damaged(&d.badFrame, "damaged frame")
+	}
+	return nil
+}
+
+// header checks that b starts a frame of the stream.
+func (d *Decoder) header(b []byte) (h header, err error) {
+	if len(b) > d.limits.MaxPacketBytes {
+		return h, core.Errorf(core.ErrLimit, core.FLAC, -1, "packet of %d bytes", len(b))
+	}
+	if parseHeader(b, &h) != ok {
+		return h, d.damaged(&d.badHeader, "bad frame header")
+	}
+	if !d.matches(&h) {
+		return h, core.Errorf(errors.ErrUnsupported, core.FLAC, -1, "the format changes inside the stream")
+	}
+	if h.blockSize > d.maxBlock {
+		return h, core.Errorf(core.ErrFormat, core.FLAC, -1,
+			"block of %d samples, more than the stream's %d", h.blockSize, d.maxBlock)
+	}
+	return h, nil
+}
+
 func toFloat(dst []float32, src []int32, scale float32) {
 	dst = dst[:len(src)]
 	for i, v := range src {
@@ -143,19 +179,9 @@ func (d *Decoder) packet(b []byte, room int) (int, error) {
 		d.ready = nil
 		return d.readyCount, nil
 	}
-	if len(b) > d.limits.MaxPacketBytes {
-		return 0, core.Errorf(core.ErrLimit, core.FLAC, -1, "packet of %d bytes", len(b))
-	}
-	var h header
-	if parseHeader(b, &h) != ok {
-		return 0, d.damaged(&d.badHeader, "bad frame header")
-	}
-	if !d.matches(&h) {
-		return 0, core.Errorf(errors.ErrUnsupported, core.FLAC, -1, "the format changes inside the stream")
-	}
-	if h.blockSize > d.maxBlock {
-		return 0, core.Errorf(core.ErrFormat, core.FLAC, -1,
-			"block of %d samples, more than the stream's %d", h.blockSize, d.maxBlock)
+	h, err := d.header(b)
+	if err != nil {
+		return 0, err
 	}
 	if room < h.blockSize*d.channels {
 		return 0, io.ErrShortBuffer

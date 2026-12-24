@@ -123,6 +123,10 @@ func Open(r io.ReadSeeker, start int64, o core.Options, id core.Codec, c Codec) 
 	if len(d.index) > 0 {
 		l = d.index[0]
 	}
+	// Reading the other links may have cost the codec what it had prepared.
+	if err := d.codec.Activate(l.Link); err != nil {
+		return nil, err
+	}
 	return d, d.enter(0, l, l.data)
 }
 

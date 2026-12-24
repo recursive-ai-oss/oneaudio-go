@@ -31,7 +31,7 @@ func init() {
 			if err != nil {
 				return nil, nil, err
 			}
-			return m, m.dec, nil
+			return m, nativeDecoder{m.dec}, nil
 		},
 	})
 }

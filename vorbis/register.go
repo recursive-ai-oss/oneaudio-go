@@ -30,10 +30,16 @@ func init() {
 			if err != nil {
 				return nil, nil, err
 			}
-			return demux, m.dec, nil
+			return demux, fileDecoder{m.dec}, nil
 		},
 	})
 }
+
+// fileDecoder is the decoder of a file, which passes over packets that are not
+// heard.
+type fileDecoder struct{ *Decoder }
+
+func (d fileDecoder) Discard(packet []byte) error { return d.discard(packet) }
 
 // sniff looks for an identification header among the first pages of an Ogg
 // stream.
@@ -83,6 +89,10 @@ func (m *oggMapping) setup(ident, header []byte) (*setup, error) {
 	if m.parsed != nil && bytes.Equal(ident, m.ident) && bytes.Equal(header, m.header) {
 		return m.parsed, nil
 	}
+	// A setup may take up to MaxDecoderBytes, so the ones there are go before
+	// the next is built: the limit then holds for a chain as for one stream.
+	// Activate builds the decoder's again where it is needed.
+	m.parsed, m.dec.s = nil, nil
 	s, err := parseSetup(ident, header, m.opts)
 	if err != nil {
 		return nil, err

@@ -16,6 +16,7 @@ import (
 type Stream struct {
 	demux  core.Demuxer
 	dec    core.Decoder
+	passer core.Discarder // dec, where it is one
 	format Format
 	strict bool
 
@@ -92,6 +93,7 @@ func newStream(demux core.Demuxer, dec core.Decoder, o core.Options) (*Stream, e
 	frames := o.Limits.MaxSilence.Seconds() * float64(f.SampleRate)
 	s.maxSilence = int64(min(frames, 1<<62))
 	s.silence = s.maxSilence
+	s.passer, _ = dec.(core.Discarder)
 	return s, nil
 }
 
@@ -184,7 +186,15 @@ func (s *Stream) fill() {
 	start := max(-1<<62, min(s.pkt.Pos, 1<<62))
 	ch := s.format.Channels
 
-	got, err := s.dec.Decode(s.pkt.Data, s.buf)
+	// Where nothing of the packet will be heard, the decoder need only do what
+	// later packets depend on.
+	var got int
+	var err error
+	if s.passer != nil && (frames == 0 || start+int64(frames) <= s.pos) {
+		err = s.passer.Discard(s.pkt.Data)
+	} else {
+		got, err = s.dec.Decode(s.pkt.Data, s.buf)
+	}
 	if err != nil && !errors.Is(err, ErrFormat) {
 		s.err = err
 		return
