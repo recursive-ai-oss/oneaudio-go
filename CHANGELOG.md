@@ -2,34 +2,40 @@
 
 ## Unreleased
 
-- Small crafted files could keep one `Stream.Read` or `SeekFrame` busy for
-  minutes, most of them in an Ogg file: a few kilobytes of Vorbis whose packets
-  are never heard decoded for seconds, at every seek again. Packets of which
-  nothing is heard are no longer decoded, beyond what later audio and a seek's
-  pre-roll depend on. FLAC seeks no longer decode the frames before their target.
-- Vorbis blocks that code only silence cost much less, and Opus packets lost
-  between good ones somewhat less.
+### Fixed
+
+- **Small crafted files could keep a program busy for a very long time.** One
+  call of `Stream.Read` or `SeekFrame` decoded every packet before the audio it
+  returned, even those nothing is heard of. An Ogg Vorbis file of 5 KB took 6
+  seconds, and the time grew with the size of the file. Such packets are no longer
+  decoded, beyond what later audio depends on, in any codec. FLAC seeks no longer
+  decode the frames before their target. Please update if you open files you do
+  not control.
 - A chained Ogg Vorbis file with large setup headers could hold several times
-  `Limits.MaxDecoderBytes`; only one link's tables are now kept.
-- The samples of a file are unchanged, but for this one: in a chained Ogg file,
-  a link whose end trimmed more than its last packet put silence in and cut the
-  start of the next link. The next link now plays whole.
-- HE-AAC and HE-AAC v2: a packet decoder that seeks before it has read the start
-  of a stream now asks `Preroll` for enough packets to meet the stream's settings,
-  which are repeated about once a second, so the high band and the stereo image
-  are there from the seek target on. Once it has them, the pre-roll is short again.
-- A stream that begins without those settings, such as one cut out of a longer
-  one, no longer loses the high band after a seek. Each seek in it takes the
-  longer pre-roll.
-- HE-AAC: a seek decodes more packets before its target (`Preroll` says 9 where
-  it said 3), so the high band no longer drops out for a moment after some seeks.
-- Opening an HE-AAC file that begins between two of the stream's settings now
-  reads on to the next to tell mono from stereo, where it could give a mono
-  stream as two equal channels.
-- Known limit: a packet decoder whose first packet lacks those settings, as after
-  resuming in the middle of a mono HE-AAC stream whose configuration does not
-  rule out parametric stereo, gives two equal channels; decoding the stream's
-  first packet before seeking avoids it where that packet has them.
+  `Limits.MaxDecoderBytes`. Only one link's tables are kept now.
+- Vorbis blocks that code only silence, and some patterns of lost Opus packets,
+  cost less to decode.
+- **Chained Ogg files:** where the end of a link was trimmed by more than its last
+  packet, silence was put in and the start of the next link was cut.
+- **HE-AAC after a seek:** the high band could drop out for a moment, and with a
+  packet decoder that had not read the start of the stream it could be missing for
+  up to a second, with the stereo image. A stream cut out of a longer one could
+  lose its high band after any seek. `Preroll` now asks for as many packets as it
+  takes: 9 instead of 3, still 24 where there may be parametric stereo, and about
+  a second of audio until the decoder has met the stream's settings.
+- **HE-AAC files that begin in the middle of a stream:** `Open` could give a mono
+  stream as two equal channels. It now reads on until it can tell.
+
+### Known limits
+
+- The samples just after an HE-AAC seek are close to those of a linear read, not
+  equal: in a few places the high band was up to 4 dB off for a moment.
+- A packet decoder whose first packet lacks the HE-AAC stream's settings gives two
+  equal channels for a mono stream, unless its configuration rules out parametric
+  stereo. Decoding the stream's first packet before the first seek avoids it,
+  where that packet has the settings.
+- Decoding takes time in proportion to the audio in a file, and a small file can
+  hold hours of it. Stop reading when you have enough.
 
 ## 1.0.0 (2026-12-24)
 
