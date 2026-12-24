@@ -20,6 +20,9 @@ const (
 	sniffRange  = 4096 // how much may precede the first frame
 	indexStep   = 32   // blocks between the entries of the seek index
 	probeBlocks = 32   // blocks tried to learn the output format
+	// psBlocks is how far a mono stream with SBR is read for the first data
+	// that shows whether it has parametric stereo.
+	psBlocks = 1024
 )
 
 type indexEntry struct{ offset, block int64 }
@@ -424,14 +427,15 @@ func (m *demuxer) Length() (int64, bool) {
 
 // lookAhead reads the first blocks for what one block may not show: whether
 // there is SBR data at all, and for a mono stream whether it has parametric
-// stereo, which takes a payload that can be read. It goes back to the start. A
-// decoder of single packets cannot look ahead.
+// stereo, which takes a payload that can be read: one is looked for further,
+// as a stream cut out of a longer one has none before its next SBR header. It
+// goes back to the start. A decoder of single packets cannot look ahead.
 func (m *demuxer) lookAhead() error {
 	c := &m.dec.config
 	var parser sbrParser
 	var f sbrFrame
 	var p core.Packet
-	for range probeBlocks {
+	for i := 0; i < probeBlocks || c.SBR && c.Channels == 1 && i < psBlocks; i++ {
 		err := m.Next(&p)
 		if err == io.EOF {
 			break
@@ -442,6 +446,10 @@ func (m *demuxer) lookAhead() error {
 		if err != nil {
 			if errors.Is(err, ErrFormat) {
 				continue
+			}
+			// Further on, it is for reading to report.
+			if i >= probeBlocks {
+				break
 			}
 			return err
 		}

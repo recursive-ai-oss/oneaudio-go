@@ -17,10 +17,19 @@
 - HE-AAC and HE-AAC v2: a packet decoder that seeks before it has read the start
   of a stream now asks `Preroll` for enough packets to meet the stream's settings,
   which are repeated about once a second, so the high band and the stereo image
-  are there from the seek target on. Once it has them, the pre-roll is as before.
+  are there from the seek target on. Once it has them, the pre-roll is short again.
 - A stream that begins without those settings, such as one cut out of a longer
   one, no longer loses the high band after a seek. Each seek in it takes the
   longer pre-roll.
+- HE-AAC: a seek decodes more packets before its target (`Preroll` says 9 where
+  it said 3), so the high band no longer drops out for a moment after some seeks.
+- Opening an HE-AAC file that begins between two of the stream's settings now
+  reads on to the next to tell mono from stereo, where it could give a mono
+  stream as two equal channels.
+- Known limit: a packet decoder whose first packet lacks those settings, as after
+  resuming in the middle of a mono HE-AAC stream whose configuration does not
+  rule out parametric stereo, gives two equal channels; decoding the stream's
+  first packet before seeking avoids it where that packet has them.
 
 ## 1.0.0 (2026-12-24)
 

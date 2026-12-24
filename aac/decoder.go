@@ -15,8 +15,10 @@ import (
 // packet at twice the core's sampling rate, and parametric stereo (HE-AAC v2)
 // makes two channels of one. A configuration need not declare either: without
 // a declaration, the first packet Decode accepts settles the format. A mono
-// stream with SBR whose first packet does not yet show whether it has
-// parametric stereo comes out as two equal channels until it does.
+// stream with SBR whose first packet does not show whether it has parametric
+// stereo, lacking the SBR header, comes out as two channels, which are equal
+// unless parametric stereo follows. A decoder that has decoded the stream's
+// first packet, and is then Reset, keeps the format that packet showed.
 //
 // Output is the same on every run. Noise (perceptual noise substitution and
 // SBR's noise floor) is drawn from generators that Reset restarts, so noise
@@ -125,6 +127,14 @@ func (d *Decoder) MaxFrames() int {
 	return 2 * frameSize
 }
 
+// sbrPreroll is how far back a seek goes with SBR once its header is at hand.
+// The filters and the overlap need two access units. More is needed because
+// envelopes and noise floors are mostly coded as differences from those before
+// (ISO/IEC 14496-3, 4.6.18.3), and are wrong until a unit codes them afresh:
+// going back 3 units lost parts of the high band altogether after some seeks
+// in the streams measured, and 9 left no block of it more than 4 dB off.
+const sbrPreroll = 9
+
 // psPreroll is how far back a seek goes in a stream that may use parametric
 // stereo. Its header (ISO/IEC 14496-3, 8.6.4), and parameters that do not build
 // on earlier frames, are only sent from time to time: about once a second by
@@ -135,14 +145,14 @@ const psPreroll = 24
 // headerPreroll is how far back a seek goes when the decoder has no SBR header
 // to decode with. Encoders repeat the header (ISO/IEC 14496-3, 4.4.2.8), and
 // that of parametric stereo with it, about once a second of audio: rate/1024
-// access units, rounded up, at a core of rate Hz. Three more after it give the
-// data and filters what they reach back for.
+// access units, rounded up, at a core of rate Hz. The unit with the header codes
+// its data afresh, so three more are enough for the filters and what follows.
 func headerPreroll(rate int) int { return (rate+frameSize-1)/frameSize + 3 }
 
-// Preroll is one access unit, whose second half overlaps the next one, or three
-// with SBR, whose data and filters reach further back, or 24 where there may be
-// parametric stereo (a mono core with stereo output), whose settings are sent
-// about once a second. Before the format is settled it allows for SBR and
+// Preroll is one access unit, whose second half overlaps the next one, or 9
+// with SBR, whose data build on earlier units for longer, or 24 where there may
+// be parametric stereo (a mono core with stereo output), whose settings are
+// sent about once a second. Before the format is settled it allows for SBR and
 // parametric stereo wherever the configuration and the core rate leave them
 // likely, so it can be larger than it is after the first packet.
 //
@@ -171,7 +181,7 @@ func (d *Decoder) Preroll() Preroll {
 	if !sbr {
 		return core.Preroll{Packets: 1, Frames: frameSize}
 	}
-	packets := 3
+	packets := sbrPreroll
 	if ps && d.config.Channels == 1 {
 		packets = psPreroll
 	}

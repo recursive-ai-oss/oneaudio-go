@@ -162,12 +162,12 @@ func TestSBRFormat(t *testing.T) {
 		announced, more int // channels and rate before the first packet
 		before, after   int // packets of pre-roll before and after it
 	}{
-		"explicit":              {asc(3), sbrPayload(true, false), 48000, 1, 2048, 1, 48000, 27, 3},
-		"implicit":              {asc(0), sbrPayload(true, false), 48000, 1, 2048, 1, 24000, 27, 3},
+		"explicit":              {asc(3), sbrPayload(true, false), 48000, 1, 2048, 1, 48000, 27, 9},
+		"implicit":              {asc(0), sbrPayload(true, false), 48000, 1, 2048, 1, 24000, 27, 9},
 		"parametric":            {asc(0), sbrPayload(true, true), 48000, 2, 2048, 1, 24000, 27, 24},
 		"header comes later":    {asc(0), sbrPayload(false, false), 48000, 2, 2048, 1, 24000, 27, 27},
 		"explicit, no SBR data": {asc(3), nil, 48000, 2, 2048, 1, 48000, 27, 24},
-		"downsampled":           {asc(6), sbrPayload(true, false), 24000, 1, 1024, 1, 24000, 27, 3},
+		"downsampled":           {asc(6), sbrPayload(true, false), 24000, 1, 1024, 1, 24000, 27, 9},
 		"no SBR at all":         {asc(0), nil, 24000, 1, 1024, 1, 24000, 27, 1},
 	} {
 		d, err := NewDecoder(test.config)
@@ -399,11 +399,7 @@ func TestSBRNoAllocations(t *testing.T) {
 func TestADTSWithSBR(t *testing.T) {
 	var file []byte
 	for _, fill := range [][]byte{nil, sbrPayload(true, false), sbrPayload(false, false), sbrPayload(false, false)} {
-		u := unit(fill)
-		w := &bitWriter{}
-		w.put(0xfff, 12).put(0, 3).put(1, 1).put(1, 2).put(6, 4).put(0, 1).put(1, 3).put(0, 4)
-		w.put(HeaderSize+len(u), 13).put(0x7ff, 11).put(0, 2)
-		file = append(file, append(w.b, u...)...)
+		file = append(file, adtsFrame(unit(fill))...)
 	}
 	m, d := openStream(t, file)
 	if f := d.Format(); f.SampleRate != 48000 || f.Channels != 1 {
@@ -416,6 +412,36 @@ func TestADTSWithSBR(t *testing.T) {
 	if n, exact := m.Length(); n != 4*2048 || !exact {
 		t.Fatal(n, exact)
 	}
+}
+
+// A file may begin between two SBR headers. Open reads on to the next one to
+// learn whether a mono stream has parametric stereo, and assumes it may if
+// there is none.
+func TestOpenLateHeader(t *testing.T) {
+	for _, test := range []struct{ lead, channels int }{
+		{40, 1}, {psBlocks - 1, 1}, {psBlocks, 2},
+	} {
+		var file []byte
+		for i := range test.lead + 1 {
+			u := unit(sbrPayload(i == test.lead, false))
+			file = append(file, adtsFrame(u)...)
+		}
+		m, d := openStream(t, file)
+		if f := d.Format(); f.Channels != test.channels {
+			t.Error("header after", test.lead, "units:", f.Channels, "channels")
+		}
+		if positions, damage := read(t, m); damage != 0 || len(positions) != test.lead+1 {
+			t.Error("read", len(positions), damage)
+		}
+	}
+}
+
+// adtsFrame puts an access unit of a mono core at 24 kHz behind a header.
+func adtsFrame(u []byte) []byte {
+	w := &bitWriter{}
+	w.put(0xfff, 12).put(0, 3).put(1, 1).put(1, 2).put(6, 4).put(0, 1).put(1, 3).put(0, 4)
+	w.put(HeaderSize+len(u), 13).put(0x7ff, 11).put(0, 2)
+	return append(w.b, u...)
 }
 
 // Parametric stereo sends its settings only from time to time, so a seek has
@@ -522,9 +548,9 @@ func TestPrerollWithoutHeader(t *testing.T) {
 	}{
 		// Without a header the first unit cannot rule out parametric stereo.
 		"seek first":                  {seekFirst: true, want: 24},
-		"starts with a header":        {firstHeader: true, want: 3},
+		"starts with a header":        {firstHeader: true, want: 9},
 		"starts without a header":     {want: 27},
-		"seek first, header in place": {seekFirst: true, firstHeader: true, want: 3},
+		"seek first, header in place": {seekFirst: true, firstHeader: true, want: 9},
 	} {
 		d, err := NewDecoder(asc(3))
 		if err != nil {
