@@ -78,10 +78,17 @@ for that input. `go test -run TestCorrect -v` shows every result.
 
 ## What is timed
 
+The best competitor is the one with the lowest ratio. A ratio is the median, over the rounds, of the competitor's time over ours in
+the same round, and its spread is the interquartile range of those ratios. A
+ratio closer to 1 than its spread is a **tie**, whichever side of 1 it is on;
+with a single round there is no spread and no tie. The other decoders and
+whatever else the machine is doing share the time of a round, so two results of
+one round need not have run under the same load.
+
 A run takes each filter's benchmarks `-c` times over, once through the default
 builds and once through those without assembly each time, so that a change in
-the machine's speed during the run falls on all decoders alike. The table shows
-the median.
+the machine's speed during the run falls on all decoders alike. The times in the
+table are medians.
 
 - **decode**: open the file from memory and decode all of it. `x-realtime` is
   the audio's duration over the time taken; MB/s counts compressed bytes.

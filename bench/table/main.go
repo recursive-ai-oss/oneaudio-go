@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"slices"
 	"strconv"
@@ -19,11 +20,12 @@ type key struct{ row, op string }
 
 type result struct{ ns, realtime []float64 }
 
+// median leaves v as it is: the order of the results is that of the rounds.
 func median(v []float64) float64 {
 	if len(v) == 0 {
 		return 0
 	}
-	slices.Sort(v)
+	v = slices.Sorted(slices.Values(v))
 	return (v[(len(v)-1)/2] + v[len(v)/2]) / 2
 }
 
@@ -102,7 +104,7 @@ func main() {
 	}
 
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "row\toperation\tours\tbest without assembly\tratio\tbar\tbest default build\tratio")
+	fmt.Fprintln(w, "row\toperation\tours\tbest without assembly\tratio\tspread\tbar\tbest default build\tratio\tspread")
 	for _, k := range order {
 		value := func(r *result) string {
 			t := fmt.Sprintf("%.3g ms", median(r.ns)/1e6)
@@ -127,42 +129,52 @@ func main() {
 		if r != nil {
 			mine = value(r)
 		}
-		// compare names the fastest of a set of builds and how ours stands
-		// against it.
-		compare := func(set map[string]*result) (best, ratio string, x float64) {
+		// compare finds the fastest of a set of builds, round by round against
+		// ours where there is a result of ours, and how ours stands against it.
+		compare := func(set map[string]*result) (best, ratio, spread string, c comparison) {
 			name := ""
 			for _, lib := range slices.Sorted(maps.Keys(set)) {
-				if name == "" || median(set[lib].ns) < median(set[name].ns) {
-					name = lib
+				var this comparison
+				if r != nil {
+					this = against(r.ns, set[lib].ns)
+				}
+				if name == "" || r != nil && this.ratio < c.ratio ||
+					r == nil && median(set[lib].ns) < median(set[name].ns) {
+					name, c = lib, this
 				}
 			}
 			if name == "" {
-				return "none", "-", 0
+				return "none", "-", "-", c
 			}
-			best, ratio = name+" "+value(set[name]), "-"
+			best, ratio, spread = name+" "+value(set[name]), "-", "-"
 			if r != nil {
-				x = median(set[name].ns) / median(r.ns)
-				ratio = fmt.Sprintf("%.2f", x)
+				ratio = fmt.Sprintf("%.3f", c.ratio)
+				if c.tie() {
+					ratio += " tie"
+				}
+				if c.rounds > 1 {
+					spread = fmt.Sprintf("%.3f", c.spread)
+				}
 			}
-			return best, ratio, x
+			return best, ratio, spread, c
 		}
-		best, ratio, x := compare(without)
-		dbest, dratio, _ := compare(defaults)
+		best, ratio, spread, c := compare(without)
+		dbest, dratio, dspread, _ := compare(defaults)
 		// The bar is on decoding; opening and seeking are shown for information.
 		judged := k.op == "decode" || k.op == "packets"
 		switch {
 		case !judged:
 		case r == nil:
-			bar = "NOT MET (no result)"
+			bar = "not met (no result)"
 		case len(without) > 0:
-			bar = verdict(x >= 1)
+			bar = c.verdict()
 		default:
-			bar = verdict(median(r.realtime) >= 100) + " (floor 100x)"
+			bar = met(median(r.realtime) >= 100) + " (floor 100x)"
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", k.row, k.op, mine, best, ratio, bar, dbest, dratio)
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", k.row, k.op, mine, best, ratio, spread, bar, dbest, dratio, dspread)
 	}
 	w.Flush()
-	fmt.Println("\nratio is the competitor's time over ours: 1 or more means ours is as fast or faster.\nThe bar is against the builds without assembly; oneaudio has none.")
+	fmt.Println("\nratio is the median over the rounds of the competitor's time over ours: above 1, ours is faster.\nspread is the interquartile range of the rounds' ratios; a ratio closer to 1 than that is a tie.\nThe bar is against the builds without assembly; oneaudio has none.")
 	for _, lib := range slices.Sorted(maps.Keys(asm)) {
 		fmt.Printf("  %s has assembly, turned off by %s\n", lib, asm[lib])
 	}
@@ -174,9 +186,58 @@ func main() {
 	}
 }
 
-func verdict(met bool) string {
-	if met {
+// comparison is how ours stands against one competitor.
+type comparison struct {
+	// ratio is the median over the rounds of the competitor's time over ours,
+	// and spread the interquartile range of those ratios.
+	ratio, spread float64
+	rounds        int
+}
+
+// against compares the times of the two round by round: the i-th result of
+// each belongs to round i.
+func against(mine, theirs []float64) comparison {
+	ratios := make([]float64, min(len(mine), len(theirs)))
+	if len(ratios) == 0 {
+		return comparison{}
+	}
+	for i := range ratios {
+		ratios[i] = theirs[i] / mine[i]
+	}
+	slices.Sort(ratios)
+	return comparison{
+		ratio:  quantile(ratios, 0.5),
+		spread: quantile(ratios, 0.75) - quantile(ratios, 0.25),
+		rounds: len(ratios),
+	}
+}
+
+// quantile interpolates linearly between the sorted values.
+func quantile(sorted []float64, q float64) float64 {
+	at := q * float64(len(sorted)-1)
+	i := int(at)
+	if i+1 == len(sorted) {
+		return sorted[i]
+	}
+	return sorted[i] + (at-float64(i))*(sorted[i+1]-sorted[i])
+}
+
+// tie reports whether the difference is too small to name a winner. A single
+// round has no spread, so it never ties.
+func (c comparison) tie() bool {
+	return c.rounds > 1 && math.Abs(c.ratio-1) < c.spread
+}
+
+func (c comparison) verdict() string {
+	if c.tie() {
+		return "tie"
+	}
+	return met(c.ratio >= 1)
+}
+
+func met(ok bool) string {
+	if ok {
 		return "met"
 	}
-	return "NOT MET"
+	return "not met"
 }
