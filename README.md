@@ -1,7 +1,5 @@
 # oneaudio
 
-**Under development. Nothing is published yet, and the API can still change.**
-
 Pure Go audio decoding: MP3, AAC (with HE-AAC), FLAC, Opus and Vorbis, from
 files or from packets, in one module with no cgo and no dependencies.
 
