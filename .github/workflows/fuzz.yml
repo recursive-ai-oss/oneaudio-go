@@ -1,0 +1,74 @@
+name: fuzz
+
+# Fuzzes every Fuzz target, one job each. Started by hand. A target that fails leaves the others running;
+# the input that made it fail is attached to the run.
+on:
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds per target
+        default: '1800'
+      targets:
+        description: 'Targets to run: a regular expression over "package FuzzName"'
+        default: '.'
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  list:
+    name: list the targets
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      targets: ${{ steps.list.outputs.targets }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: stable
+          cache: false
+      - id: list
+        env:
+          TARGETS: ${{ inputs.targets }}
+        run: |
+          go test -list '^Fuzz' ./... >list.txt
+          awk '/^Fuzz/ {n[++k] = $1} $1 == "ok" {for (i = 1; i <= k; i++) print $2, n[i]; k = 0}' list.txt |
+            grep -E -- "$TARGETS" |
+            jq -Rnc '[inputs | split(" ") | {package: .[0], name: .[1]}]' >targets.json
+          cat targets.json
+          echo "targets=$(cat targets.json)" >>"$GITHUB_OUTPUT"
+
+  fuzz:
+    name: ${{ matrix.target.package }} ${{ matrix.target.name }}
+    needs: list
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        target: ${{ fromJSON(needs.list.outputs.targets) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: stable
+          cache: false
+      - name: fuzz
+        env:
+          PACKAGE: ${{ matrix.target.package }}
+          NAME: ${{ matrix.target.name }}
+          SECONDS_EACH: ${{ inputs.seconds }}
+        run: go test -run '^$' -fuzz "^$NAME\$" -fuzztime "${SECONDS_EACH}s" -fuzzminimizetime 100x -timeout 0 "$PACKAGE"
+      - name: attach the failing input
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.target.name }}-${{ strategy.job-index }}
+          path: '**/testdata/fuzz/**'
+          if-no-files-found: ignore
