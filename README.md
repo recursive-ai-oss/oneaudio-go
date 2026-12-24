@@ -38,8 +38,12 @@ for {
 - **Also decodes packets.** If your audio comes out of a video file, an `.m4a` or
   the network as separate compressed packets, `NewDecoder` decodes them one by
   one, and says how much to decode before a seek point.
-- **Safe on untrusted files.** Sizes are checked before memory is allocated, and
-  limits can be set.
+- **Limits for files you don't trust.** Packet size, header size, the memory for
+  decoding tables and the silence put in for missing audio are capped, and you can
+  change each cap (`Limits`). Decoding time isn't capped: a small file can hold
+  hours of audio, so stop reading when you have enough. Before 1.0, every codec's
+  decoder and the file readers were fuzzed, 16 targets for half an hour each,
+  without a failure.
 - **Fast.** A minute of stereo music decodes in 42 to 189 ms on one core of a Ryzen
   9 7950X3D. For MP3, AAC, FLAC and Vorbis files that is ahead of every other Go
   decoder we measured without assembly; for Opus it is about level with the
