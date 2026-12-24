@@ -162,13 +162,13 @@ func TestSBRFormat(t *testing.T) {
 		announced, more int // channels and rate before the first packet
 		before, after   int // packets of pre-roll before and after it
 	}{
-		"explicit":              {asc(3), sbrPayload(true, false), 48000, 1, 2048, 1, 48000, 24, 3},
-		"implicit":              {asc(0), sbrPayload(true, false), 48000, 1, 2048, 1, 24000, 24, 3},
-		"parametric":            {asc(0), sbrPayload(true, true), 48000, 2, 2048, 1, 24000, 24, 24},
-		"header comes later":    {asc(0), sbrPayload(false, false), 48000, 2, 2048, 1, 24000, 24, 24},
-		"explicit, no SBR data": {asc(3), nil, 48000, 2, 2048, 1, 48000, 24, 24},
-		"downsampled":           {asc(6), sbrPayload(true, false), 24000, 1, 1024, 1, 24000, 24, 3},
-		"no SBR at all":         {asc(0), nil, 24000, 1, 1024, 1, 24000, 24, 1},
+		"explicit":              {asc(3), sbrPayload(true, false), 48000, 1, 2048, 1, 48000, 27, 3},
+		"implicit":              {asc(0), sbrPayload(true, false), 48000, 1, 2048, 1, 24000, 27, 3},
+		"parametric":            {asc(0), sbrPayload(true, true), 48000, 2, 2048, 1, 24000, 27, 24},
+		"header comes later":    {asc(0), sbrPayload(false, false), 48000, 2, 2048, 1, 24000, 27, 27},
+		"explicit, no SBR data": {asc(3), nil, 48000, 2, 2048, 1, 48000, 27, 24},
+		"downsampled":           {asc(6), sbrPayload(true, false), 24000, 1, 1024, 1, 24000, 27, 3},
+		"no SBR at all":         {asc(0), nil, 24000, 1, 1024, 1, 24000, 27, 1},
 	} {
 		d, err := NewDecoder(test.config)
 		if err != nil {
@@ -508,6 +508,42 @@ func TestHeaderAfterReset(t *testing.T) {
 		// with the high band only if that had it.
 		if !slices.Equal(decode(false), first) {
 			t.Errorf("first unit with header %v: output differs from the start", leading)
+		}
+	}
+}
+
+// A seek may be the first thing asked of a decoder. The pre-roll then reaches a
+// repeated header, and once one is kept across Reset it is as short as ever.
+func TestPrerollWithoutHeader(t *testing.T) {
+	for name, test := range map[string]struct {
+		seekFirst   bool
+		firstHeader bool
+		want        int // packets: the core is mono at 24 kHz
+	}{
+		// Without a header the first unit cannot rule out parametric stereo.
+		"seek first":                  {seekFirst: true, want: 24},
+		"starts with a header":        {firstHeader: true, want: 3},
+		"starts without a header":     {want: 27},
+		"seek first, header in place": {seekFirst: true, firstHeader: true, want: 3},
+	} {
+		d, err := NewDecoder(asc(3))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if test.seekFirst {
+			d.Reset()
+		}
+		buf := make([]float32, 2*2048)
+		for _, header := range []bool{test.firstHeader, false, true, false} {
+			if _, err := d.Decode(unit(sbrPayload(header, false)), buf); err != nil {
+				t.Fatal(name, err)
+			}
+		}
+		for range 2 {
+			if p := d.Preroll(); p.Packets != test.want || p.Frames != test.want*2048 {
+				t.Error(name, p, "want", test.want)
+			}
+			d.Reset()
 		}
 	}
 }

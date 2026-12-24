@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- HE-AAC and HE-AAC v2: a packet decoder that seeks before it has read the start
+  of a stream now asks `Preroll` for enough packets to meet the stream's settings,
+  which are repeated about once a second, so the high band and the stereo image
+  are there from the seek target on. Once it has them, the pre-roll is as before.
+- A stream that begins without those settings, such as one cut out of a longer
+  one, no longer loses the high band after a seek. Each seek in it takes the
+  longer pre-roll.
+
 ## 1.0.0 (2026-12-24)
 
 The first release.

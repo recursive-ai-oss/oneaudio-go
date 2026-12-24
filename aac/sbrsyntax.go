@@ -133,6 +133,13 @@ type sbrParser struct {
 // sound what happens to parse.
 const maxUnfit = 3
 
+// assumeStart is for a parser whose first payload will not be the stream's
+// first: the stream is taken to begin with a header, as encoders make them.
+func (p *sbrParser) assumeStart() { p.seen, p.leading = true, true }
+
+// keepsHeader reports whether there is a header that seek will keep.
+func (p *sbrParser) keepsHeader() bool { return p.haveHeader && p.leading }
+
 // seek readies the parser for payloads out of order. A stream that began with
 // a header keeps the last one, so that a seek into a stream that sends it
 // rarely does not lose the high band. A stream that began without one must

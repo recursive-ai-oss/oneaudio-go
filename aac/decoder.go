@@ -48,6 +48,9 @@ type Decoder struct {
 	probedSBR bool        // the last block probed shows SBR
 	sbr       *sbrDecoder // nil without SBR
 	output    [2][2 * frameSize]float32
+	// seekFirst: Reset came before any unit was decoded, so what follows is not
+	// the start of the stream.
+	seekFirst bool
 
 	// Scratch space of the filterbank.
 	window [2 * frameSize]float32
@@ -129,6 +132,13 @@ func (d *Decoder) MaxFrames() int {
 // HE-AAC v2 (up to 24 kHz). One more gets from there to the wanted unit.
 const psPreroll = 24
 
+// headerPreroll is how far back a seek goes when the decoder has no SBR header
+// to decode with. Encoders repeat the header (ISO/IEC 14496-3, 4.4.2.8), and
+// that of parametric stereo with it, about once a second of audio: rate/1024
+// access units, rounded up, at a core of rate Hz. Three more after it give the
+// data and filters what they reach back for.
+func headerPreroll(rate int) int { return (rate+frameSize-1)/frameSize + 3 }
+
 // Preroll is one access unit, whose second half overlaps the next one, or three
 // with SBR, whose data and filters reach further back, or 24 where there may be
 // parametric stereo (a mono core with stereo output), whose settings are sent
@@ -136,9 +146,21 @@ const psPreroll = 24
 // parametric stereo wherever the configuration and the core rate leave them
 // likely, so it can be larger than it is after the first packet.
 //
-// The values count on the decoder having read the start of the stream. One that
-// begins in the middle has no SBR header until the stream repeats it, and
-// decodes without the high band, and without the stereo image, until then.
+// With SBR those are the values once the decoder has an SBR header that it
+// keeps across Reset. Until then, it also goes back far enough to meet one in a
+// stream that repeats it at least once a second: the core rate divided by 1024,
+// rounded up, plus 3 access units (27 at a 24 kHz core, 50 at 48 kHz), or 24 if
+// that is more and there may be parametric stereo. So a decoder that has decoded
+// nothing asks for that many wherever SBR is possible, even if the stream then
+// turns out to be plain AAC LC. A stream that repeats its header less often
+// lacks the high band, and the stereo image of parametric stereo, after a seek
+// until the header comes.
+//
+// A decoder keeps the header if the first SBR data it decoded had one, or if
+// Reset was called before it decoded any unit, as for a seek that is its first
+// act. A stream whose first unit has no header, as one cut out of a longer
+// stream, loses it at each Reset, so that a seek to its start gives what a
+// linear decode does; Preroll therefore stays long for it.
 func (d *Decoder) Preroll() Preroll {
 	sbr := d.sbr != nil
 	ps := sbr && d.format.Channels == 2
@@ -152,6 +174,9 @@ func (d *Decoder) Preroll() Preroll {
 	packets := 3
 	if ps && d.config.Channels == 1 {
 		packets = psPreroll
+	}
+	if d.sbr == nil || !d.sbr.parser.keepsHeader() {
+		packets = max(packets, headerPreroll(d.config.SampleRate))
 	}
 	frames := packets * frameSize
 	if !d.downsampled() {
@@ -168,6 +193,9 @@ func (d *Decoder) Reset() {
 	}
 	if d.sbr != nil {
 		d.sbr.reset()
+	}
+	if !d.settled {
+		d.seekFirst = true
 	}
 }
 
@@ -208,6 +236,9 @@ func (d *Decoder) Decode(packet []byte, dst []float32) (frames int, err error) {
 		d.settled = true
 		if sbr && d.sbr == nil {
 			d.sbr = newSBR(2*d.config.SampleRate, d.downsampled())
+			if d.seekFirst {
+				d.sbr.parser.assumeStart()
+			}
 		}
 	}
 	d.synthesize()
