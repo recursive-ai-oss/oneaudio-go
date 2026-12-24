@@ -44,7 +44,6 @@ type celtDecoder struct {
 	folded  [celtMaxFrame]float32
 	exc     [maxPeriod]float32
 	e       [celtMaxFrame + 2*celtOverlap]float32
-	fir     [lpcOrder + maxPeriod]float32 // a filter's input behind its history
 	pitch   [celtHistory / 2]float32
 	bands   bandDecoder
 }
@@ -337,6 +336,7 @@ func (s *celtDecoder) concealPitch(n int) {
 	}
 	pitch = max(combMinPeriod, min(pitch, maxPeriod))
 	const ov = celtOverlap
+	var fir [lpcOrder + maxPeriod]float32 // a filter's signal behind its history
 	for c := range s.channels {
 		mem := s.history(c)
 		out := mem[celtHistory-maxPeriod:]
@@ -353,9 +353,9 @@ func (s *celtDecoder) concealPitch(n int) {
 			levinson(lpc[:], ac[:])
 		}
 		// The excitation is the residual of the prediction.
-		copy(s.fir[:], out[maxPeriod-lpcOrder:maxPeriod])
-		copy(s.fir[lpcOrder:], exc)
-		residual(exc, s.fir[:], lpc)
+		copy(fir[:], out[maxPeriod-lpcOrder:maxPeriod])
+		copy(fir[lpcOrder:], exc)
+		residual(exc, fir[:], lpc)
 
 		period := min(pitch, maxPeriod/2)
 		e1, e2 := float32(1), float32(1)
@@ -382,7 +382,7 @@ func (s *celtDecoder) concealPitch(n int) {
 		}
 		// The prediction filter, run on the excitation from where the signal
 		// stands. y holds its output behind its history, newest last.
-		y := &s.fir
+		y := &fir
 		copy(y[:], out[maxPeriod-lpcOrder:maxPeriod])
 		for done := 0; done < length; {
 			part := e[done:min(done+maxPeriod, length)]
